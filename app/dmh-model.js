@@ -779,6 +779,134 @@
     return m;
   };
 
+  /* ------------------------------------------------------------------ */
+  /* Lineage of one mapping (FR-12, FR-13; US-07)                        */
+  /* ------------------------------------------------------------------ */
+
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
+
+  /** One database item of the lineage: names and type looked up from the registers by ID. */
+  function columnItem(master, layer, r) {
+    var t = model.get(master, 'tables', r.table);
+    var c = model.column(master, r.table, r.column);
+    var item = {
+      kind: 'column', layer: layer, table: r.table, column: r.column,
+      tableName: t ? model.tableName(t) : r.table + ' (removed)', columnName: c ? c.name : r.column + ' (removed)',
+      type: c ? c.type : '', retired: !!((t && t.retired) || (c && c.retired)),
+      usedAs: r.usedAs || '', condition: r.condition || '', transform: r.transform || '', rule: r.rule || '', job: r.job || ''
+    };
+    if (r.joinsTo) {
+      item.joinsTo = { table: r.joinsTo.table, column: r.joinsTo.column, name: model.refName(master, r.joinsTo.table, r.joinsTo.column) || '(not found)' };
+    }
+    item.name = item.tableName + '.' + item.columnName;
+    return item;
+  }
+
+  /** One screen item: the field on a screen, with the screen and its application. */
+  function fieldItem(master, configDoc, fieldId) {
+    var f = model.get(master, 'screenFields', fieldId);
+    var s = f ? model.get(master, 'screens', f.screen) : null;
+    var a = s ? model.app(configDoc, s.app) : null;
+    return {
+      kind: 'field', layer: 'SCREEN', field: fieldId, label: f ? f.label : fieldId + ' (removed)', position: f ? f.position : null,
+      pin: f ? f.pin || null : null, screen: s ? s.id : '', screenName: s ? s.name : '', navPath: s ? s.navPath : [],
+      screenshot: s ? s.screenshot || null : null, app: s ? s.app : '', appName: a ? a.name : '',
+      name: (s ? s.name : '?') + ' › ' + (f ? f.label : fieldId)
+    };
+  }
+
+  /**
+   * The five columns of the lineage page, from where users enter data to the
+   * portal: source application screens, Application DB, DWH DB, Extraction,
+   * portal screens (FR-12), and the summary line.
+   */
+  model.lineage = function (m, master, configDoc) {
+    var app = (m.app || []).filter(filled).map(function (r) { return columnItem(master, 'APP_DB', r); });
+    var dwh = (m.dwh || []).filter(filled).map(function (r) { return columnItem(master, 'DWH', r); });
+    var ext = (m.ext || []).filter(filled).map(function (r) { return columnItem(master, 'EXTRACT', r); });
+    var sourceScreens = (m.appFields || []).map(function (id) { return fieldItem(master, configDoc, id); });
+    var portalScreens = (m.portalFields || []).map(function (id) { return fieldItem(master, configDoc, id); });
+    var nSrc = app.filter(function (i) { return i.usedAs !== 'Join key' && i.usedAs !== 'Filter'; }).length;
+    var nJoin = app.filter(function (i) { return i.usedAs === 'Join key'; }).length;
+    var nFilter = app.filter(function (i) { return i.usedAs === 'Filter'; }).length;
+    function screensCount(list) {
+      var seen = {};
+      list.forEach(function (i) { seen[i.screen || i.field] = true; });
+      return Object.keys(seen).length;
+    }
+    var first = [plural(nSrc, 'source')];
+    if (nJoin) { first.push(plural(nJoin, 'join key')); }
+    if (nFilter) { first.push(plural(nFilter, 'filter')); }
+    var parts = [];
+    if (sourceScreens.length) { parts.push(plural(screensCount(sourceScreens), 'source screen')); }
+    parts.push(first.join(' + '), plural(dwh.length, 'DWH column'),
+      m.notExtracted ? 'not extracted yet' : plural(ext.length, 'extraction column'), plural(screensCount(portalScreens), 'portal screen'));
+    return {
+      sourceScreens: sourceScreens, app: app, dwh: dwh, ext: ext, portalScreens: portalScreens,
+      derived: nSrc > 1, summary: parts.join(' → ')
+    };
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Search (FR-6 to FR-8; US-05)                                         */
+  /* ------------------------------------------------------------------ */
+
+  /** Status chips of the search screen (FR-7). Returned shows as Draft with a tag (FR-34). */
+  model.STATUS_CHIPS = ['Complete', 'Has gaps', 'Needs re-check', 'In review', 'Draft', 'Requested'];
+  model.statusChip = function (status) {
+    return status === 'Gap' ? 'Has gaps' : status === 'Returned' ? 'Draft' : status;
+  };
+
+  /** "Search in" choices (FR-7). */
+  model.SEARCH_IN = [
+    { id: 'all', label: 'Every layer' }, { id: 'app', label: 'Application DB' }, { id: 'dwh', label: 'DWH' },
+    { id: 'ext', label: 'Extraction' }, { id: 'screens', label: 'Screens & navigation' }
+  ];
+
+  /**
+   * Search index, built once per data version: per mapping, its lineage, its
+   * status and the lower-case text of each layer (names come from the
+   * registers, so a renamed column is found by its new name).
+   */
+  model.searchIndex = function (mapDoc, master, configDoc) {
+    return model.list(mapDoc, 'mappings').map(function (m) {
+      var lin = model.lineage(m, master, configDoc);
+      function cols(list) {
+        return list.map(function (i) { return [i.name, i.columnName, i.joinsTo ? i.joinsTo.name : '', i.rule, i.condition].join(' '); }).join(' ');
+      }
+      var scr = lin.sourceScreens.concat(lin.portalScreens).map(function (i) {
+        return [i.screenName, i.screen, (i.navPath || []).join(' '), i.label, i.appName].join(' ');
+      }).join(' ');
+      var text = { app: lower(cols(lin.app)), dwh: lower(cols(lin.dwh)), ext: lower(cols(lin.ext)), screens: lower(scr) };
+      var dom = model.get(configDoc, 'domains', m.domain);
+      text.all = [lower(m.field), lower(m.description), lower(m.id), lower((m.tags || []).join(' ')), lower(m.cr), text.app, text.dwh, text.ext, text.screens].join(' \u0001 ');
+      return { m: m, lineage: lin, status: model.status(m, master), domainName: dom ? dom.name : '', text: text };
+    });
+  };
+
+  /**
+   * Run a search on the index. opts = { q, domain, layer, status }. Every word
+   * of q must match (partial, any case). Returns { rows, counts } where counts
+   * per status chip are for the query and domain filters, before the status
+   * chip, so the chips show what picking them would give (US-05 AC-2).
+   */
+  model.search = function (index, opts) {
+    opts = opts || {};
+    var words = lower(opts.q).split(/\s+/).filter(Boolean);
+    var layer = opts.layer && opts.layer !== 'all' ? opts.layer : 'all';
+    var counts = {};
+    model.STATUS_CHIPS.forEach(function (c) { counts[c] = 0; });
+    var before = index.filter(function (e) {
+      if (opts.domain && e.m.domain !== opts.domain) { return false; }
+      var t = e.text[layer];
+      return words.every(function (w) { return t.indexOf(w) !== -1; });
+    });
+    before.forEach(function (e) { var c = model.statusChip(e.status); counts[c] = (counts[c] || 0) + 1; });
+    var rows = before.filter(function (e) { return !opts.status || model.statusChip(e.status) === opts.status; })
+      .sort(function (a, b) { return lower(a.m.field) < lower(b.m.field) ? -1 : 1; });
+    return { rows: rows, counts: counts, total: before.length };
+  };
+
   /* Node export for the automated tests. */
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = model;

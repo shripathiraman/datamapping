@@ -18,7 +18,7 @@
     var route = ui.route();
     var screens = DMH.screens || {};
     if (!screens[route.screen] || (route.screen === 'admin' && !state.isAdmin)) {
-      route = { screen: 'screens', id: null };
+      route = { screen: 'search', id: null };
     }
     state.route = route;
     var root = state.root;
