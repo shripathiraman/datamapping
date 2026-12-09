@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<!--
+  tests/harness.html — TEST ONLY. Stands in for the Confluence hub page: the
+  same meta tags Confluence prints, the fake Confluence of mock-env.js, then
+  the real dmh-macro.html body, unchanged. Inside "#main-content .wiki-content"
+  with hostile page styles, so the tests also check the hub's style scoping.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>DMH test harness</title>
+  <meta name="ajs-context-path" content="">
+  <meta name="ajs-page-id" content="900100">
+  <script>
+    document.write('<meta name="ajs-current-user-fullname" content="' +
+      (localStorage.getItem('dmh-mock-user') || 'Shripathi Raman').replace(/[&"<>]/g, function (c) {
+        return { '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' }[c];
+      }) + '">');
+  </script>
+  <script src="mock-env.js"></script>
+  <style>
+    body { margin: 0; padding: 16px; background: #fff; }
+    /* What a Confluence page does to content: these must not change the hub. */
+    .wiki-content table td, .wiki-content th { border: 3px solid red; font-size: 30px; }
+    td { color: red; }
+    .wiki-content button { background: red; }
+    #main-content input { font-size: 40px; }
+    h1, h2 { font-family: "Comic Sans MS" !important; }
+  </style>
+</head>
+<body>
+  <div id="main-content" class="wiki-content"><div id="macro"></div></div>
+  <script>
+    /* Insert the real macro body and run its script, as Confluence's HTML macro does. */
+    fetch('../dmh-macro.html').then(function (r) { return r.text(); }).then(function (html) {
+      var host = document.getElementById('macro');
+      host.innerHTML = html;
+      host.querySelectorAll('script:not([type="application/json"])').forEach(function (old) {
+        var s = document.createElement('script');
+        s.textContent = old.textContent;
+        old.replaceWith(s);
+      });
+    });
+  </script>
+</body>
+</html>

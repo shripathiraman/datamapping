@@ -304,21 +304,21 @@ The hub **ships as three files**, as the Sprint Capacity Planner does: `dmh-macr
 | `dmh-xlsx.js` | Reading and writing .xlsx and .csv |
 | `dmh-store.js` | JSON attachments, version check and record-level merge (FR-38), screenshots |
 | `dmh-ui.js` | Top bar, routing by address, dialogs, shared list and export components |
-| `dmh-screen-search.js`, `dmh-screen-detail.js`, `dmh-screen-wizard.js`, `dmh-screen-impact.js`, `dmh-screen-review.js`, `dmh-screen-browse.js`, `dmh-screen-import.js`, `dmh-screen-dashboard.js`, `dmh-screen-registry.js`, `dmh-screen-mywork.js`, `dmh-screen-releases.js`, `dmh-screen-admin.js` | One file per screen |
+| `dmh-screen-tables.js`, `dmh-screen-search.js`, `dmh-screen-detail.js`, `dmh-screen-wizard.js`, `dmh-screen-impact.js`, `dmh-screen-review.js`, `dmh-screen-browse.js`, `dmh-screen-import.js`, `dmh-screen-dashboard.js`, `dmh-screen-registry.js`, `dmh-screen-mywork.js`, `dmh-screen-releases.js`, `dmh-screen-admin.js` | One file per screen |
 | `dmh-app.js` | Start-up and permissions; last, so it starts everything |
 
 **Repository folders.** `app/` holds the sources, `build.py`, the three shipped files and `app/tests/`. `screens/` holds the screen images. `dummy/` (local preview with sample data) and `ship/` (files prepared for a Confluence upload) stay on the developer's machine and are never committed; both are in `.gitignore`.
 
 ### Data model
 
-As on the Data model artboard, with these changes: mappings get `cr`, `targetRelease` and `rev` (record revision for FR-38); `screenFields[]` items get `kind` and `pin`; `jobs[]` get `schedule`, `reads[]` and `loads[]`; status is never stored as typed input, it is worked out (FR-34) and cached for search.
+As on the Data model artboard, with these changes: every column has its own ID (`C-...`) and mappings refer to tables, columns and screen fields by ID, never by name (FR-4); every record has a `rev` used by FR-38; mappings get `cr`, `targetRelease` and `rev` (record revision for FR-38); `screenFields[]` items get `kind` and `pin`; `jobs[]` get `schedule`, `reads[]` and `loads[]`; status is never stored as typed input, it is worked out (FR-34) and cached for search.
 
 ```json
 {
   "id": "MAP-009", "rev": 12, "field": "Unfunded commitment", "domain": "Investor",
   "app": [
-    { "table": "T-APP-COMMITMENT", "column": "AMOUNT", "usedAs": "Calc input" },
-    { "table": "T-APP-CAPITAL_CALL", "column": "COMMITMENT_ID", "usedAs": "Join key", "joinsTo": "T-APP-COMMITMENT.COMMITMENT_ID" }
+    { "table": "T-APP-APP_A.COMMITMENT", "column": "C-AMOUNT", "usedAs": "Calc input" },
+    { "table": "T-APP-APP_A.CAPITAL_CALL", "column": "C-CALLCID", "usedAs": "Join key", "joinsTo": { "table": "T-APP-APP_A.COMMITMENT", "column": "C-COMMITID" } }
   ],
   "dwh": [ { "table": "T-DWH-COMMITMENT", "column": "UNFUNDED_AMT", "transform": "Derived", "rule": "AMOUNT - SUM(CALLED_AMT)" } ],
   "ext": [ { "table": "T-EXT-COMMITMENT_FACT", "column": "UNFUNDED_AMT", "rule": "Direct copy", "job": "JOB_EXT_COMMIT" } ],
@@ -474,5 +474,5 @@ Durations are estimates for one developer plus a BA; they become dates at kick-o
 
 | Version | Date | Author | Changes |
 | --- | --- | --- | --- |
-| 0.2 | 2026-12-09 | Shripathi Raman R | Platform settled: Confluence Data Center, same 10.2.14 instance as the Sprint Capacity Planner (Technical Considerations, Open Questions, Resolved) |
+| 0.2 | 2026-12-09 | Shripathi Raman R | Build increment 1: `dmh-screen-tables.js` added to the source files; columns have IDs and mappings refer to them by ID (Data model). Platform settled: Confluence Data Center, same 10.2.14 instance as the Sprint Capacity Planner (Technical Considerations, Open Questions, Resolved) |
 | 0.1 | 2026-12-08 | Shripathi Raman R | Initial draft from the design canvas and the design discussion of 23 Nov to 1 Dec 2026; adds My work and Releases & CRs (agreed in principle 1 Dec), Admin settings, record-level merge on save |
