@@ -1,0 +1,28 @@
+# Runs the build check, the unit tests and the browser tests on every pull request.
+name: Tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Unit and UI tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Playwright (uses the runner's Chrome)
+        run: pip install playwright
+      - name: Run all tests
+        run: bash app/tests/run-all.sh
