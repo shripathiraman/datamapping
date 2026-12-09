@@ -2,7 +2,7 @@
 
 Dec 8, 2026 · @Shripathi Raman R
 
-Version 0.1. 28 user stories cover every functional requirement in [PRD v0.1](<PRD Data Mapping Hub (Confluence) v0.1.md>), grouped in eight epics that follow the screens. Each epic links to its artboard on the [design canvas](https://claude.ai/artifact/NayNNDGvv87BfRPewcUgme). Acceptance criteria are Given/When/Then. Sample names (MAP-009 "Unfunded commitment", `CAPITAL_CALL`, `JOB_EXT_COMMIT`, R25.1) come from the canvas and are made up. The scoring at the end is a first pass to be replaced by your team's and the developer's numbers.
+Version 0.1. 28 user stories cover every functional requirement in [PRD v0.2](<PRD Data Mapping Hub (Confluence) v0.2.md>), grouped in eight epics that follow the screens. Each epic links to its artboard on the [design canvas](https://claude.ai/artifact/NayNNDGvv87BfRPewcUgme). Acceptance criteria are Given/When/Then. Sample names (MAP-009 "Unfunded commitment", `CAPITAL_CALL`, `JOB_EXT_COMMIT`, R25.1) come from the canvas and are made up. The scoring at the end is a first pass to be replaced by your team's and the developer's numbers.
 
 ## Story index
 

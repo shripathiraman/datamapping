@@ -1,6 +1,6 @@
 # PRD: Data Mapping Hub (Confluence)
 
-Dec 8, 2026 · @Shripathi Raman R · Status: Draft v0.1
+Dec 9, 2026 · @Shripathi Raman R · Status: Draft v0.2
 
 ## Overview
 
@@ -268,7 +268,7 @@ The [Data model](https://claude.ai/artifact/NayNNDGvv87BfRPewcUgme#artboard-Data
 
 ## Technical Considerations
 
-The platform follows the Sprint Capacity Planner: **Confluence Data Center 10.2.14**, HTML macro app, data in page attachments. This is an assumption carried from that project (see Open Questions): SharePoint was discussed on 23 Nov 2026 and not chosen.
+The platform is settled (9 Dec 2026): **Confluence Data Center**, the same instance type as the Sprint Capacity Planner (10.2.14 there; confirm the hub's space is on the same instance), HTML macro app, data in page attachments. SharePoint was discussed on 23 Nov 2026 and not chosen.
 
 ### Constraints
 
@@ -433,13 +433,19 @@ Durations are estimates for one developer plus a BA; they become dates at kick-o
 
 | Question | Owner | Why it matters |
 | --- | --- | --- |
-| Is the platform the same Confluence Data Center as the Sprint Capacity Planner? SharePoint was discussed on 23 Nov 2026 and not decided | Shripathi | Everything in Technical Considerations assumes it |
+| Is the hub's space on the same Confluence Data Center instance (10.2.14) as the Sprint Capacity Planner? | Confluence admin | The tested loader, XSRF and attachment behaviour carry over only if it is |
 | How far does the field inventory go: every portal screen in full and only the Application A screens that feed the portal? | Shripathi, pilot BA | Size of the first load |
 | Who fills join keys and filters: developers directly, or a follow-up task sent to them from the wizard? | Shripathi, dev lead | Without an owner the section stays empty and impact misses dependencies |
 | Where do job schedules come from: a scheduler export or typed by hand? | IT operations | Accuracy of "When will it show?" |
 | Which domain pilots first? | Shripathi | Scope of phase 0 |
 | Is approval per batch enough, or must reviewers reject single rows of an import? | Data governance | Review screen design |
 | Do My work and Releases & CRs need to go on the design canvas before build? | Shripathi | They are specified here but not drawn |
+
+### Resolved on 9 Dec 2026
+
+| Question | Decision |
+| --- | --- |
+| Platform: Confluence or SharePoint | Confluence Data Center, built like the Sprint Capacity Planner: HTML macro, JSON page attachments, plain HTML, CSS and JavaScript |
 
 ## Appendix
 
@@ -468,4 +474,5 @@ Durations are estimates for one developer plus a BA; they become dates at kick-o
 
 | Version | Date | Author | Changes |
 | --- | --- | --- | --- |
+| 0.2 | 2026-12-09 | Shripathi Raman R | Platform settled: Confluence Data Center (Technical Considerations, Open Questions, Resolved) |
 | 0.1 | 2026-12-08 | Shripathi Raman R | Initial draft from the design canvas and the design discussion of 23 Nov to 1 Dec 2026; adds My work and Releases & CRs (agreed in principle 1 Dec), Admin settings, record-level merge on save |
