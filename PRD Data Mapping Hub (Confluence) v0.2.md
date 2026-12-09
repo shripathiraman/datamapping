@@ -268,7 +268,7 @@ The [Data model](https://claude.ai/artifact/NayNNDGvv87BfRPewcUgme#artboard-Data
 
 ## Technical Considerations
 
-The platform is settled (9 Dec 2026): **Confluence Data Center**, the same instance type as the Sprint Capacity Planner (10.2.14 there; confirm the hub's space is on the same instance), HTML macro app, data in page attachments. SharePoint was discussed on 23 Nov 2026 and not chosen.
+The platform is settled (9 Dec 2026): **Confluence Data Center**, the same instance type as the Sprint Capacity Planner (the same 10.2.14 instance, confirmed 9 Dec 2026), HTML macro app, data in page attachments. SharePoint was discussed on 23 Nov 2026 and not chosen.
 
 ### Constraints
 
@@ -433,7 +433,6 @@ Durations are estimates for one developer plus a BA; they become dates at kick-o
 
 | Question | Owner | Why it matters |
 | --- | --- | --- |
-| Is the hub's space on the same Confluence Data Center instance (10.2.14) as the Sprint Capacity Planner? | Confluence admin | The tested loader, XSRF and attachment behaviour carry over only if it is |
 | How far does the field inventory go: every portal screen in full and only the Application A screens that feed the portal? | Shripathi, pilot BA | Size of the first load |
 | Who fills join keys and filters: developers directly, or a follow-up task sent to them from the wizard? | Shripathi, dev lead | Without an owner the section stays empty and impact misses dependencies |
 | Where do job schedules come from: a scheduler export or typed by hand? | IT operations | Accuracy of "When will it show?" |
@@ -446,6 +445,7 @@ Durations are estimates for one developer plus a BA; they become dates at kick-o
 | Question | Decision |
 | --- | --- |
 | Platform: Confluence or SharePoint | Confluence Data Center, built like the Sprint Capacity Planner: HTML macro, JSON page attachments, plain HTML, CSS and JavaScript |
+| Which Confluence instance | The same Data Center 10.2.14 instance as the Sprint Capacity Planner, so its loader, XSRF and attachment behaviour carry over |
 
 ## Appendix
 
@@ -474,5 +474,5 @@ Durations are estimates for one developer plus a BA; they become dates at kick-o
 
 | Version | Date | Author | Changes |
 | --- | --- | --- | --- |
-| 0.2 | 2026-12-09 | Shripathi Raman R | Platform settled: Confluence Data Center (Technical Considerations, Open Questions, Resolved) |
+| 0.2 | 2026-12-09 | Shripathi Raman R | Platform settled: Confluence Data Center, same 10.2.14 instance as the Sprint Capacity Planner (Technical Considerations, Open Questions, Resolved) |
 | 0.1 | 2026-12-08 | Shripathi Raman R | Initial draft from the design canvas and the design discussion of 23 Nov to 1 Dec 2026; adds My work and Releases & CRs (agreed in principle 1 Dec), Admin settings, record-level merge on save |
