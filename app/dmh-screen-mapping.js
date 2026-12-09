@@ -1,0 +1,146 @@
+/*
+ * dmh-screen-mapping.js — Data Mapping Hub · one mapping and its lineage
+ * (FR-11 to FR-14, FR-18; US-07)
+ *
+ * The header (field, ID, status, domain, description, "Derived field" tag,
+ * Edit, See impact, Copy link), the end-to-end lineage in five columns from
+ * the screens where data is entered to the portal screens, the details of the
+ * selected item (with the screenshot and marker for a screen item), and who
+ * owns and approved it.
+ *
+ * Address: #dmh:mapping/<mapping id>.
+ */
+(function (DMH) {
+  'use strict';
+
+  var model = DMH.model;
+  var ui = DMH.ui;
+  var state = DMH.state;
+  var esc = ui.esc;
+  var screens = DMH.screens = DMH.screens || {};
+
+  function master() { return state.files.master.doc; }
+  function config() { return state.files.config.doc; }
+  function mappings() { return state.files.mappings.doc; }
+
+  var COLUMNS = [
+    { key: 'sourceScreens', title: 'Source application screens', cls: 'appscreen' },
+    { key: 'app', title: 'Application DB', cls: 'appdb' },
+    { key: 'dwh', title: 'DWH DB', cls: 'dwh' },
+    { key: 'ext', title: 'Extraction', cls: 'ext' },
+    { key: 'portalScreens', title: 'Portal screens', cls: 'portal' }
+  ];
+
+  function tag(i) {
+    if (i.kind === 'field') { return i.appName; }
+    if (i.usedAs === 'Join key') { return 'Join key'; }
+    if (i.usedAs === 'Filter') { return 'Filter'; }
+    if (i.usedAs === 'Calc input') { return 'Calculation input'; }
+    if (i.usedAs) { return i.usedAs; }
+    return i.transform || i.rule || '';
+  }
+
+  function itemHtml(col, i, n, selKey) {
+    var key = col.key + ':' + n;
+    var title = i.kind === 'field' ? i.screenName + ' › ' + i.label : i.name;
+    var extra = i.usedAs === 'Join key' && i.joinsTo ? '<span class="dmh-muted">= ' + esc(i.joinsTo.name) + '</span>'
+      : i.usedAs === 'Filter' ? '<span class="dmh-muted dmh-mono">' + esc(i.condition) + '</span>'
+        : i.type ? '<span class="dmh-muted">' + esc(i.type) + '</span>' : '';
+    return '<button type="button" class="dmh-litem dmh-l-' + col.cls + (selKey === key ? ' dmh-litem-on' : '') + (i.retired ? ' dmh-litem-retired' : '') +
+      '" data-item="' + esc(key) + '" data-name="' + esc(title) + '"><span class="dmh-litem-name">' + esc(title) + '</span>' +
+      '<span class="dmh-tag" data-test="tag">' + esc(tag(i)) + '</span>' + extra + (i.retired ? '<span class="dmh-badge dmh-badge-bad">Retired</span>' : '') + '</button>';
+  }
+
+  function detailPanel(lin, selKey) {
+    if (!selKey) { return '<p class="dmh-muted">Select an item to see its details.</p>'; }
+    var p = selKey.split(':');
+    var i = (lin[p[0]] || [])[Number(p[1])];
+    if (!i) { return ''; }
+    function row(label, v) { return v ? '<tr><th>' + esc(label) + '</th><td>' + v + '</td></tr>' : ''; }
+    if (i.kind === 'field') {
+      var pins = i.pin ? '<span class="dmh-pin dmh-pin-on" data-test="pin" style="left:' + (i.pin.x * 100) + '%;top:' + (i.pin.y * 100) + '%">' + esc(i.position) + '</span>' : '';
+      return '<h3>' + esc(i.screenName) + ' › ' + esc(i.label) + '</h3><table class="dmh-kv">' +
+        row('Application', esc(i.appName)) + row('Screen', '<a class="dmh-link" href="' + ui.href('screens', i.screen) + '">' + esc(i.screen) + '</a>') +
+        row('Menu path', esc((i.navPath || []).join(' › '))) + row('Field', esc(i.position + ' · ' + i.label)) + '</table>' +
+        (i.screenshot ? '<div class="dmh-shot" data-test="shot"><img alt="Screenshot of ' + esc(i.screenName) + '" data-shot="' + esc(i.screenshot.file) +
+          '" data-ver="' + esc(i.screenshot.version) + '">' + pins + '</div>' + (i.pin ? '' : '<p class="dmh-hint">No marker placed for this field yet.</p>')
+          : '<p class="dmh-hint">No screenshot for this screen yet.</p>');
+    }
+    var layer = model.layer(i.layer);
+    var job = i.job ? model.get(config(), 'jobs', i.job) : null;
+    return '<h3 class="dmh-mono">' + esc(i.name) + '</h3><table class="dmh-kv" data-test="item-detail">' +
+      row('Layer', esc(layer ? layer.label : i.layer)) + row('Table', '<a class="dmh-link" href="' + ui.href('tables', i.table) + '">' + esc(i.tableName) + '</a>') +
+      row('Column', esc(i.columnName)) + row('Data type', esc(i.type)) + row('Used as', esc(tag(i))) +
+      row('Joins to', i.joinsTo ? esc(i.joinsTo.name) : '') + row('Condition', esc(i.condition)) +
+      row('Transformation', esc(i.transform)) + row('Rule', i.rule ? '<span class="dmh-mono">' + esc(i.rule) + '</span>' : '') +
+      row('Job', job ? esc(job.name + ' · ' + model.scheduleText(job.schedule)) : i.job ? esc(i.job + ' (removed)') : '') + '</table>' +
+      '<p class="dmh-hint">Screenshots belong to screens: select a screen item to see one.</p>';
+  }
+
+  function copyLink() {
+    var url = location.href;
+    var done = function () { ui.toast('Link copied'); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(done, function () { ui.alert('Copy this link', '<input class="dmh-wide" value="' + esc(url) + '" readonly>'); });
+    } else {
+      ui.alert('Copy this link', '<input class="dmh-wide" value="' + esc(url) + '" readonly>');
+    }
+    state.copiedLink = url;
+  }
+
+  screens.mapping = {
+    render: function (main, route) {
+      var m = model.get(mappings(), 'mappings', route.id);
+      if (!m) {
+        main.innerHTML = '<div class="dmh-placeholder" data-test="not-found"><h2>Mapping ' + esc(route.id || '') + ' not found</h2>' +
+          '<p><a class="dmh-link" href="' + ui.href('search') + '">Search mappings</a></p></div>';
+        return;
+      }
+      if (!state.mapSel || state.mapSel.id !== m.id) { state.mapSel = { id: m.id, key: null }; }
+      var lin = model.lineage(m, master(), config());
+      var status = model.status(m, master());
+      var dom = model.get(config(), 'domains', m.domain);
+      var editable = model.EDITABLE.indexOf(m.workflow || 'draft') !== -1;
+      var editBtn = editable
+        ? '<a class="dmh-btn" href="' + ui.href('edit', m.id) + '" data-test="edit" data-write>Edit mapping</a>'
+        : '<button type="button" class="dmh-btn" disabled data-test="edit" title="' + (m.workflow === 'review'
+          ? 'Waiting for review: withdraw it from My work to change it' : 'Changing an approved mapping comes with approvals in a later increment') + '">Edit mapping</button>';
+      var bar = editable && m.workflow !== 'requested'
+        ? '<div class="dmh-note" data-test="status-bar">' + (m.workflow === 'returned' ? 'Returned to ' + esc(m.submittedBy || 'the submitter') + ' for changes. ' : 'This is a draft. ') +
+          '<a class="dmh-btn dmh-primary" href="' + ui.href('edit', m.id) + '" data-write>Continue and submit for review</a></div>' : '';
+      var cols = COLUMNS.map(function (c) {
+        var list = lin[c.key];
+        var empty = c.key === 'ext' && m.notExtracted ? 'Not extracted yet (gap)' : 'Nothing recorded';
+        return '<div class="dmh-lcol" data-col="' + c.key + '"><h3 class="dmh-l-' + c.cls + '-text">' + esc(c.title) + ' <span class="dmh-count">' + list.length + '</span></h3>' +
+          (list.map(function (i, n) { return itemHtml(c, i, n, state.mapSel.key); }).join('') || '<p class="dmh-empty">' + esc(empty) + '</p>') + '</div>';
+      }).join('<div class="dmh-lflow" aria-hidden="true">→</div>');
+      main.innerHTML = '<div class="dmh-card dmh-maphead" data-test="mapping-head"><div>' +
+        '<div class="dmh-eyebrow">' + esc(dom ? dom.name : 'No domain') + ' · <span class="dmh-mono">' + esc(m.id) + '</span></div>' +
+        '<h1>' + esc(m.field) + ' <span class="dmh-badge' + (status === 'Complete' ? ' dmh-badge-ok' : status === 'Gap' ? ' dmh-badge-warn' : '') + '" data-test="status">' + esc(status) + '</span>' +
+        (lin.derived ? ' <span class="dmh-badge" data-test="derived">Derived field</span>' : '') + '</h1>' +
+        (m.description ? '<p>' + esc(m.description) + '</p>' : '') +
+        (m.cr ? '<p class="dmh-muted">' + esc(m.cr) + (m.targetRelease ? ' · target ' + esc(m.targetRelease) : '') + '</p>' : '') + '</div>' +
+        '<div class="dmh-head-actions">' + editBtn +
+        '<button type="button" class="dmh-btn" disabled title="Impact analysis comes in a later increment" data-test="see-impact">See impact</button>' +
+        '<button type="button" class="dmh-btn" data-act="copy" data-test="copy-link">Copy link</button></div></div>' + bar +
+        '<div class="dmh-card"><h2>End-to-end lineage</h2><p class="dmh-muted" data-test="summary">' + esc(lin.summary) + '</p>' +
+        '<div class="dmh-lineage" data-test="lineage">' + cols + '</div></div>' +
+        '<div class="dmh-two"><div class="dmh-card" data-test="detail-panel">' + detailPanel(lin, state.mapSel.key) + '</div>' +
+        '<div class="dmh-card" data-test="ownership"><h2>Ownership</h2><table class="dmh-kv">' +
+        '<tr><th>Business owner</th><td data-test="owner">' + esc(m.owner || (dom ? dom.owner + ' (domain owner)' : '—')) + '</td></tr>' +
+        '<tr><th>Approved by</th><td data-test="approver">' + esc(m.approvedBy || (m.workflow === 'approved' ? 'Not recorded' : 'Not approved yet')) + '</td></tr>' +
+        '<tr><th>Last verified release</th><td data-test="verified">' + esc(m.verifiedRelease || 'Not verified yet') + '</td></tr>' +
+        '<tr><th>Last saved</th><td>' + esc((m.updatedBy || '') + (m.updatedAt ? ', ' + ui.when(m.updatedAt) : '')) + '</td></tr></table></div></div>';
+
+      main.querySelectorAll('img[data-shot]').forEach(function (img) {
+        DMH.store.imageUrl(img.getAttribute('data-shot'), Number(img.getAttribute('data-ver'))).then(function (u) { img.src = u; },
+          function () { img.alt = 'Screenshot could not be loaded'; });
+      });
+      main.onclick = function (e) {
+        var it = e.target.closest('[data-item]');
+        if (it) { state.mapSel.key = it.getAttribute('data-item'); DMH.app.render(); return; }
+        if (e.target.closest('[data-act=copy]')) { copyLink(); }
+      };
+    }
+  };
+}(window.DMH = window.DMH || {}));

@@ -117,13 +117,13 @@ def _(app):
     app.open(files(), hash="#dmh:edit/new")
     app.page.type("[data-test=wizard] [name=field]", "unfunded commitment")
     check("A mapping called Unfunded commitment already exists" in app.text("[data-test=dup]"), app.text("[data-test=dup]"))
-    check(app.page.get_attribute("[data-test=dup-link]", "href") == "#dmh:edit/MAP-009", "link")
+    check(app.page.get_attribute("[data-test=dup-link]", "href") == "#dmh:mapping/MAP-009", "link")
     sel(app, "domain", "D-INV")
     click(app, "next")
     check(step(app) == 1, "blocked")
     app.page.click("[data-test=dup-link]")
     app.dialog_click("Discard changes")
-    check("MAP-009" in app.text("[data-test=main]") and app.page.query_selector("[data-test=read-only-mapping]"), "opens MAP-009")
+    check(app.page.query_selector("[data-test=mapping-head]") and "MAP-009" in app.text("[data-test=mapping-head]"), "opens MAP-009's page")
     check(app.text("[data-test=status]") == "Gap", "approved, no DWH layer: Gap (FR-34)")
 
 

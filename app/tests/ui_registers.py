@@ -292,7 +292,7 @@ def _(app):
     app.open(all_files(admins=("Someone Else",)), hash="#dmh:admin")
     check(app.page.query_selector("[data-test=gear]") is None, "no gear")
     check(app.page.query_selector("[data-test=settings]") is None, "admin screen not shown")
-    check("Screen registry" in app.text("[data-test=main]"), "falls back to the screen registry")
+    check(app.page.query_selector("[data-test=q]") is not None, "falls back to search")
 
 
 @test("US-04 With no admin named, the first editor can set up the hub")

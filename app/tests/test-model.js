@@ -397,5 +397,49 @@ test('Apps: a mapping sorts screen fields by the role of their application', fun
   eq(model.defaultScreenApp(cfg), 'BI', 'new rows start on a portal');
 });
 
+/* ---------------- US-05 / US-07 · search and lineage ---------------- */
+
+test('US-07 Lineage of MAP-009: five columns and the summary line', function () {
+  var m = model.clone(MAPS.collections.mappings[0]);
+  m.dwh = [{ table: DWHT.id, column: 'C-DUNF', transform: 'Derived / calculated', rule: 'AMOUNT - SUM(CALLED_AMT)' }];
+  m.ext = [{ table: EXT2.id, column: 'C-EOK', rule: 'Direct copy', job: 'J2' }, { table: EXT2.id, column: 'C-E15', rule: 'ROUND', job: 'J2' }];
+  m.appFields = ['APPA-INV-03-F01'];
+  var l = model.lineage(m, WM, CONFIG);
+  eq([l.sourceScreens.length, l.app.length, l.dwh.length, l.ext.length, l.portalScreens.length], [1, 4, 1, 2, 1]);
+  eq(l.summary, '1 source screen → 2 sources + 1 join key + 1 filter → 1 DWH column → 2 extraction columns → 1 portal screen');
+  ok(l.derived, 'derived: two sources');
+  eq(l.app[2].joinsTo.name, 'APP_A.COMMITMENT.COMMITMENT_ID');
+  eq(l.ext[1].type, 'DECIMAL(15,2)');
+  eq(l.portalScreens[0].name, 'Commitment summary › Unfunded amount');
+});
+
+test('US-05 Search: every word, any layer, layer filter, domain and status chips', function () {
+  var maps = doc({ mappings: MAPS.collections.mappings.concat([
+    { id: 'MAP-020', field: 'Fund NAV', domain: 'D-VAL', workflow: 'returned', app: [{ table: COMMITMENT.id, column: 'C-AMOUNT', usedAs: 'Value shown' }] }]) });
+  var idx = model.searchIndex(maps, WM, CONFIG);
+  function ids(o) { return model.search(idx, o).rows.map(function (e) { return e.m.id; }); }
+  eq(ids({ q: 'commitment_id' }), ['MAP-009'], 'join key column');
+  eq(ids({ q: 'COMMITMENT_ID' , layer: 'dwh' }), [], 'not in DWH');
+  eq(ids({ q: 'unfunded dwa-com-01' }), ['MAP-009'], 'field name and screen ID');
+  eq(ids({ q: 'amount' }), ['MAP-020', 'MAP-009'], 'sorted by field name');
+  var r = model.search(idx, { q: 'amount', domain: 'D-VAL' });
+  eq(r.rows.length, 1);
+  eq(r.counts.Draft, 1, 'returned counts as Draft');
+  eq(ids({ q: 'amount', status: 'Draft' }), ['MAP-020', 'MAP-009'], 'both drafts');
+});
+
+test('US-05 AC-6 Search index and a query over 2,000 mappings take well under a second', function () {
+  var base = MAPS.collections.mappings[0];
+  var list = [];
+  for (var i = 0; i < 2000; i++) { var m = model.clone(base); m.id = 'MAP-' + (5000 + i); m.field = 'Field ' + i; list.push(m); }
+  var t0 = Date.now();
+  var idx = model.searchIndex(doc({ mappings: list }), WM, CONFIG);
+  var t1 = Date.now();
+  var r = model.search(idx, { q: 'field 1999' });
+  var t2 = Date.now();
+  eq(r.rows.length, 1);
+  ok(t1 - t0 < 1000 && t2 - t1 < 100, 'index ' + (t1 - t0) + ' ms, query ' + (t2 - t1) + ' ms');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

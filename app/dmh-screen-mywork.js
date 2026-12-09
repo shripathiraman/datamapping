@@ -53,8 +53,8 @@
     }
     if (tab.id === 'returned') { acts = '<a class="dmh-btn dmh-primary" href="' + ui.href('edit', m.id) + '" data-test="fix">Fix &amp; resubmit</a>'; }
     if (tab.id === 'waiting') { acts = '<button type="button" class="dmh-btn" data-act="withdraw" data-write>Withdraw</button>'; }
-    if (tab.id === 'approved') { acts = '<a class="dmh-link" href="' + ui.href('edit', m.id) + '">View</a>'; }
-    return '<li class="dmh-work" data-map="' + esc(m.id) + '" data-test="work-item"><div><span class="dmh-mono">' + esc(m.id) + '</span> <b>' + esc(m.field) + '</b> ' +
+    if (tab.id === 'approved') { acts = '<a class="dmh-link" href="' + ui.href('mapping', m.id) + '">View</a>'; }
+    return '<li class="dmh-work" data-map="' + esc(m.id) + '" data-test="work-item"><div><span class="dmh-mono">' + esc(m.id) + '</span> <a class="dmh-strong" href="' + ui.href('mapping', m.id) + '">' + esc(m.field) + '</a> ' +
       '<span class="dmh-badge" data-test="work-status">' + esc(st) + '</span>' +
       '<div class="dmh-muted">Saved ' + esc(ui.when(m.updatedAt)) + '</div>' + extra + '</div><div class="dmh-actions">' + acts + '</div></li>';
   }

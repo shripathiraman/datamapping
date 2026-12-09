@@ -291,7 +291,7 @@
   /** Current route from the address: { screen, id }. */
   ui.route = function () {
     var m = /^#dmh:([a-z]+)(?:\/(.*))?$/.exec(location.hash || '');
-    if (!m) { return { screen: 'screens', id: null }; }
+    if (!m) { return { screen: 'search', id: null }; }
     return { screen: m[1], id: m[2] ? decodeURIComponent(m[2]) : null };
   };
 

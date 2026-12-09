@@ -334,7 +334,8 @@
       ? 'It is waiting for review' + ((rec.reviewers || []).length ? ' by ' + rec.reviewers.join(', ') : '') + '. Withdraw it from My work to change it.'
       : 'Changing an approved mapping comes with the mapping page in a later increment.';
     return '<div class="dmh-page-head"><h1>' + esc(rec.id) + ' · ' + esc(rec.field) + ' <span class="dmh-badge" data-test="status">' + esc(st) + '</span></h1></div>' +
-      '<div class="dmh-card" data-test="read-only-mapping"><p class="dmh-note">' + esc(why) + '</p>' + summary(model.toWorking(rec, master(), config())) + '</div>';
+      '<div class="dmh-card" data-test="read-only-mapping"><p class="dmh-note">' + esc(why) +
+      ' <a class="dmh-link" href="' + ui.href('mapping', rec.id) + '" data-test="open-mapping">Open the mapping page</a></p>' + summary(model.toWorking(rec, master(), config())) + '</div>';
   }
 
   function page(m) {
@@ -399,7 +400,7 @@
     if (!box) { return; }
     var dup = model.duplicateOf(mappings(), wiz().m.field, wiz().id);
     box.hidden = !dup;
-    box.innerHTML = dup ? 'A mapping called ' + esc(dup.field) + ' already exists: <a class="dmh-link" href="' + ui.href('edit', dup.id) +
+    box.innerHTML = dup ? 'A mapping called ' + esc(dup.field) + ' already exists: <a class="dmh-link" href="' + ui.href('mapping', dup.id) +
       '" data-test="dup-link">' + esc(dup.id) + '</a>' : '';
   }
 
