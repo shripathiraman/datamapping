@@ -53,8 +53,8 @@
       (hint ? '<span class="dmh-hint">' + esc(hint) + '</span>' : '') + '<span class="dmh-err" data-err="' + esc(name) + '"></span></label>';
   };
 
-  /** Show { field: message } on a form; returns true when there were none. */
-  ui.showErrors = function (form, errors) {
+  /** Show { field: message } on a form; returns true when there were none. verb: "save" (default) or "continue". */
+  ui.showErrors = function (form, errors, verb) {
     form.querySelectorAll('[data-err]').forEach(function (el) { el.textContent = ''; });
     form.querySelectorAll('.dmh-invalid').forEach(function (el) { el.classList.remove('dmh-invalid'); });
     var keys = Object.keys(errors || {});
@@ -66,7 +66,7 @@
     });
     var sum = form.querySelector('[data-test=form-summary]');
     if (sum) {
-      sum.textContent = keys.length ? 'Fix ' + keys.length + ' field' + (keys.length > 1 ? 's' : '') + ' before you save.' : '';
+      sum.textContent = keys.length ? 'Fix ' + keys.length + ' field' + (keys.length > 1 ? 's' : '') + ' before you ' + (verb || 'save') + '.' : '';
       sum.hidden = !keys.length;
     }
     return !keys.length;
@@ -149,6 +149,7 @@
       case 'domains': return 'Domain ' + (r.name || r.id);
       case 'jobs': return 'Job ' + (r.name || r.id);
       case 'settings': return 'Hub settings';
+      case 'mappings': return 'Mapping ' + r.id + (r.field ? ' ' + r.field : '');
       default: return coll + ' ' + r.id;
     }
   };
@@ -236,21 +237,23 @@
   /**
    * Save changed records into one data file (fileKey: config, master, mappings).
    * Updates state, shows "Saved" (or why not), re-renders the screen.
-   * Resolves true when something was saved.
+   * Resolves true when something was saved. resolver replaces the conflict
+   * dialog (it may reject with err.quiet to fail without a message).
    */
-  ui.save = function (fileKey, changes, okText) {
+  ui.save = function (fileKey, changes, okText, resolver) {
     if (state.canWrite === false) {
       ui.toast('Read-only: you do not have Add Attachment permission on this page.', true);
       return Promise.resolve(false);
     }
     var name = model.FILES[fileKey];
-    return DMH.store.commit(name, changes, ui.resolveConflicts).then(function (r) {
+    return DMH.store.commit(name, changes, resolver || ui.resolveConflicts).then(function (r) {
       state.files[fileKey] = { doc: model.normalise(r.doc), meta: r.meta };
       ui.toast(r.kept ? (okText || 'Saved') : 'Kept the other version; nothing of yours was saved');
       DMH.app.refreshRoles();
       DMH.app.render();
       return r.kept > 0;
     }, function (err) {
+      if (err.quiet) { return false; }
       if (err.cancelled) { ui.toast('Not saved'); return false; }
       ui.toast('Not saved: ' + err.message + (err.status === 403 ? ' (no permission to add attachments?)' : ''), true);
       return false;
@@ -308,7 +311,9 @@
       if (!built[n.id]) {
         return '<span class="dmh-nav dmh-nav-off" title="Coming in a later increment" data-nav="' + esc(n.id) + '">' + esc(n.label) + '</span>';
       }
-      return '<a class="dmh-nav' + (on ? ' dmh-nav-on' : '') + '" href="' + ui.href(n.id) + '" data-nav="' + esc(n.id) + '">' + esc(n.label) + '</a>';
+      var count = built[n.id].count ? built[n.id].count() : 0;
+      return '<a class="dmh-nav' + (on ? ' dmh-nav-on' : '') + '" href="' + ui.href(n.id) + '" data-nav="' + esc(n.id) + '">' + esc(n.label) +
+        (count ? ' <span class="dmh-count" data-test="nav-count">' + count + '</span>' : '') + '</a>';
     }).join('');
     var gear = state.isAdmin
       ? '<a class="dmh-nav dmh-gear' + (route.screen === 'admin' ? ' dmh-nav-on' : '') + '" href="' + ui.href('admin') +
@@ -317,7 +322,9 @@
       ? '<div class="dmh-readonly" data-test="readonly">Read-only - you do not have Add Attachment permission on this page.</div>' : '';
     return '<header class="dmh-top"><div class="dmh-brand">Data Mapping Hub</div><nav class="dmh-navs">' + nav + gear + '</nav>' +
       '<div class="dmh-top-actions"><button type="button" class="dmh-btn" disabled title="Coming in a later increment">Import</button>' +
-      '<button type="button" class="dmh-btn dmh-primary" disabled title="Coming in a later increment">New mapping</button></div></header>' +
+      (built.edit && state.canWrite !== false
+        ? '<a class="dmh-btn dmh-primary" href="' + ui.href('edit', 'new') + '" data-test="new-mapping">New mapping</a>'
+        : '<button type="button" class="dmh-btn dmh-primary" disabled data-test="new-mapping">New mapping</button>') + '</div></header>' +
       ro + '<main class="dmh-main" data-test="main"></main>';
   };
 
