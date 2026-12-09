@@ -1,0 +1,4 @@
+# Keep Unix line endings for the hub's files on every machine, so building on
+# Windows (build.py writes LF) does not show dmh-hub.js as changed.
+app/** text=auto eol=lf
+*.md text eol=lf
