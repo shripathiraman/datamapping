@@ -48,8 +48,15 @@
         });
         app.refreshRoles();
         root.setAttribute('data-test', 'ready');
-        window.addEventListener('hashchange', function () {
-          if (/^#dmh:/.test(location.hash) || !location.hash) { app.render(); }
+        window.addEventListener('hashchange', function (e) {
+          if (!(/^#dmh:/.test(location.hash) || !location.hash)) { return; }
+          // A screen with unsaved work (the wizard, FR-20) may stop the move and ask first.
+          if (state.leaving && state.leaving(e)) { return; }
+          app.render();
+        });
+        window.addEventListener('beforeunload', function (e) {
+          // Leaving the Confluence page itself: only the browser can ask then.
+          if (state.unsaved && state.unsaved()) { e.preventDefault(); e.returnValue = ''; }
         });
         app.render();
       }, function (err) {

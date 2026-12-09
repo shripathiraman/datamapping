@@ -1,6 +1,7 @@
 /*
  * tests/test-model.js — TEST ONLY. Unit tests of dmh-model.js against the PRD
- * (FR-1 to FR-5, FR-38, FR-41) and the acceptance criteria of US-01 to US-04 and US-28.
+ * (FR-1 to FR-5, FR-19, FR-20, FR-34, FR-38, FR-41) and the acceptance criteria of US-01 to US-04,
+ * US-08 to US-12 and US-28.
  * Run: node tests/test-model.js
  */
 'use strict';
@@ -227,6 +228,141 @@ test('US-04 Domain and job checks', function () {
   ok(model.checkJob(CONFIG, { name: 'J', schedule: { type: 'daily', times: ['06:00'], days: [] }, loads: ['t'] }).schedule, 'days');
   ok(model.checkJob(CONFIG, { name: 'J', schedule: { type: 'none' }, loads: [] }).loads, 'loads');
   eq(model.checkJob(CONFIG, { name: 'J', schedule: { type: 'none' }, loads: ['t'] }), {}, 'schedule may be unknown');
+});
+
+/* ---------------- US-08 to US-12 · mapping wizard (FR-19, FR-20, FR-34) ---------------- */
+
+var DWHT = { id: 'T-DWH-DWH.COMMITMENT', rev: 1, layer: 'DWH', schema: 'DWH', name: 'COMMITMENT',
+  columns: [{ id: 'C-DUNF', name: 'UNFUNDED_AMT', type: 'DECIMAL(18,2)' }, { id: 'C-DNAME', name: 'NAME', type: 'VARCHAR(50)' }] };
+var EXT2 = { id: 'T-EXT-EXT.FACT2', rev: 1, layer: 'EXTRACT', schema: 'EXT', name: 'FACT2',
+  columns: [{ id: 'C-E15', name: 'UNFUNDED', type: 'DECIMAL(15,2)' }, { id: 'C-E18', name: 'UNF18', type: 'DECIMAL(18,2)', retired: true },
+    { id: 'C-EOK', name: 'UNFUNDED_AMT', type: 'DECIMAL(18,2)' }] };
+var WM = doc({ tables: [COMMITMENT, CALL, DWHT, EXT2], screens: MASTER.collections.screens.concat([{ id: 'APPA-INV-03', rev: 1, app: 'APP_A', name: 'Investor', navPath: ['Inv'] }]),
+  screenFields: MASTER.collections.screenFields.concat([{ id: 'APPA-INV-03-F01', rev: 1, screen: 'APPA-INV-03', label: 'Unfunded', kind: 'Read-only', position: 1 }]) });
+function W() { return { master: WM, mappings: MAPS, config: CONFIG }; }
+function full() {
+  var m = model.newMapping();
+  m.field = 'Net unfunded'; m.domain = 'D-INV';
+  m.app = [{ table: COMMITMENT.id, column: 'C-AMOUNT', usedAs: 'Value shown' }];
+  m.dwh = [{ table: DWHT.id, column: 'C-DUNF', transform: 'Direct copy', rule: '' }];
+  m.ext = [{ table: EXT2.id, column: 'C-EOK', rule: 'Direct copy', job: 'J2' }];
+  m.screens = [{ app: 'DWA_PORTAL', screen: 'DWA-COM-01', field: 'DWA-COM-01-F02' }, { app: 'APP_A', screen: 'APPA-INV-03', field: 'APPA-INV-03-F01' }];
+  m.reviewers = ['A. Rossi'];
+  return m;
+}
+
+test('US-08 AC-1 Step 1: name and domain required', function () {
+  var e = model.checkStep(1, model.newMapping(), W());
+  ok(e.field && e.domain, JSON.stringify(e));
+});
+
+test('US-08 AC-2 Duplicate name (any case, extra spaces) names the existing mapping', function () {
+  var m = full(); m.field = '  unfunded   COMMITMENT ';
+  eq(model.checkStep(1, m, W()).field, 'A mapping called Unfunded commitment already exists');
+  eq(model.duplicateOf(MAPS, 'Unfunded commitment', 'MAP-009'), null, 'not a duplicate of itself');
+});
+
+test('US-08 AC-4 A CR needs a target release', function () {
+  var m = full(); m.cr = 'CR-2481';
+  ok(model.checkStep(1, m, W()).targetRelease);
+  m.targetRelease = 'R25.2';
+  eq(model.checkStep(1, m, W()), {});
+});
+
+test('US-08 AC-3 Requested only: steps 2 and 3 optional, status Requested', function () {
+  var m = model.newMapping(); m.field = 'X'; m.domain = 'D-INV'; m.requestedOnly = true;
+  eq(model.checkStep(2, m, W()), {}, 'step 2');
+  eq(model.checkStep(3, m, W()), {}, 'step 3');
+  m.workflow = 'requested';
+  eq(model.status(m, WM), 'Requested');
+  var n = model.newMapping(); n.field = 'X'; n.domain = 'D-INV';
+  ok(Object.keys(model.checkStep(2, n, W())).length, 'not optional without it');
+});
+
+test('US-09 AC-3 More than one source needs a calculation rule', function () {
+  var m = full();
+  m.app.push({ table: CALL.id, column: 'C-CALLED', usedAs: 'Calc input' });
+  eq(model.checkStep(2, m, W())['dwh.0.rule'], 'Calculation required when there is more than one source');
+  m.dwh[0].rule = 'AMOUNT - SUM(CALLED_AMT)';
+  eq(model.checkStep(2, m, W()), {});
+});
+
+test('US-09 AC-4/5 Join key needs the other column; filter needs a condition; both found by usage', function () {
+  var m = full();
+  m.app.push({ table: CALL.id, column: 'C-CALLCID', usedAs: 'Join key', joinsTo: { table: COMMITMENT.id, column: '' } });
+  m.app.push({ table: CALL.id, column: 'C-STATUS', usedAs: 'Filter', condition: '' });
+  var e = model.checkStep(2, m, W());
+  ok(e['app.1.joinsTo'] && e['app.2.condition'], JSON.stringify(e));
+  m.app[1].joinsTo.column = 'C-COMMITID'; m.app[2].condition = "<> 'CANCELLED'";
+  eq(model.checkStep(2, m, W()), {});
+  var rec = model.toRecord(m, WM); rec.id = 'MAP-010';
+  var maps = doc({ mappings: [rec] });
+  eq(model.mappingsUsingColumn(maps, COMMITMENT.id, 'C-COMMITID').length, 1, 'found on the joined-to column');
+  eq(model.mappingsUsingColumn(maps, CALL.id, 'C-CALLCID').length, 1, 'found on the join column');
+  eq(model.mappingsUsingColumn(maps, CALL.id, 'C-STATUS').length, 1, 'found on the filter column');
+});
+
+test('US-10 AC-1/3 Extraction: rows need table, column and job; "not extracted" skips them', function () {
+  var m = full(); m.ext = [{ table: EXT2.id, column: 'C-E15', rule: '', job: '' }];
+  ok(model.checkStep(3, m, W())['ext.0.job'], 'job');
+  m.notExtracted = true;
+  eq(model.checkStep(3, m, W()), {});
+  eq(model.toRecord(m, WM).ext, [], 'rows dropped');
+});
+
+test('US-10 AC-3 / FR-34 Approved: Complete when every layer is filled, Gap when not extracted or retired', function () {
+  var rec = model.toRecord(full(), WM); rec.workflow = 'approved';
+  eq(model.status(rec, WM), 'Complete');
+  var gap = model.clone(rec); gap.notExtracted = true; gap.ext = [];
+  eq(model.status(gap, WM), 'Gap');
+  var ret = model.clone(rec); ret.ext = [{ table: EXT2.id, column: 'C-E18', rule: '', job: 'J2' }];
+  eq(model.status(ret, WM), 'Gap', 'retired column');
+  eq(model.status({ workflow: 'review' }, WM), 'In review');
+  eq(model.status({ workflow: 'returned' }, WM), 'Returned');
+  eq(model.status({}, WM), 'Draft');
+});
+
+test('US-11 Screens become appFields and portalFields, and back', function () {
+  var rec = model.toRecord(full(), WM);
+  eq(rec.portalFields, ['DWA-COM-01-F02']);
+  eq(rec.appFields, ['APPA-INV-03-F01']);
+  ok(rec.screens === undefined, 'working rows not saved');
+  var w = model.toWorking(rec, WM);
+  eq(w.screens, [{ app: 'APP_A', screen: 'APPA-INV-03', field: 'APPA-INV-03-F01' }, { app: 'DWA_PORTAL', screen: 'DWA-COM-01', field: 'DWA-COM-01-F02' }]);
+  ok(model.checkStep(4, { screens: [{ app: 'APP_A', screen: 'APPA-INV-03', field: '' }] }, W())['screens.0.field'], 'field needed');
+});
+
+test('US-12 AC-1 Checks: all pass for a complete mapping', function () {
+  var c = model.reviewChecks(model.toRecord(full(), WM), W());
+  eq(c.map(function (x) { return x.level; }), ['ok', 'ok', 'ok', 'ok'], JSON.stringify(c));
+});
+
+test('US-12 AC-1 Checks: duplicate, missing layers, type mismatch, no "Used as"', function () {
+  var m = full(); m.field = 'Unfunded commitment';
+  m.ext = [{ table: EXT2.id, column: 'C-E15' }];
+  m.screens = [];
+  m.app.push({ table: CALL.id, column: 'C-CALLED', usedAs: '' });
+  var c = model.reviewChecks(model.toRecord(m, WM), W());
+  function find(k) { return c.filter(function (x) { return x.check === k; })[0]; }
+  eq(find('duplicate').level, 'error');
+  ok(find('layers').level === 'warn' && /Screens/.test(find('layers').text), find('layers').text);
+  ok(find('types').level === 'warn' && /DECIMAL\(18,2\) → DECIMAL\(15,2\)/.test(find('types').text), find('types').text);
+  eq(find('usedAs').level, 'error');
+});
+
+test('FR-24 Type mismatch rules', function () {
+  var p = model.parseType;
+  eq(model.typeMismatch(p('VARCHAR(20)'), p('VARCHAR(50)')), '');
+  ok(model.typeMismatch(p('VARCHAR(50)'), p('VARCHAR(20)')));
+  ok(model.typeMismatch(p('NUMBER(12)'), p('VARCHAR(20)')));
+  ok(model.typeMismatch(p('DECIMAL(18,4)'), p('DECIMAL(18,2)')));
+});
+
+test('US-12 Mapping IDs count up from the highest', function () {
+  eq(model.nextMappingId(MAPS), 'MAP-010');
+  eq(model.nextMappingId(doc()), 'MAP-001');
+  eq(model.nextMappingId(MAPS, function (id) { return id === 'MAP-010'; }), 'MAP-011');
+  ok(model.checkStep(5, { reviewers: [] }, W()).reviewers, 'reviewer required');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

@@ -452,6 +452,279 @@
     return t ? (t.schema ? t.schema + '.' : '') + t.name : '';
   };
 
+  /* ------------------------------------------------------------------ */
+  /* Mappings: the wizard's rules (FR-19, FR-20, FR-34)                  */
+  /* ------------------------------------------------------------------ */
+
+  /** How a source column is used (FR-19 step 2). Join key and Filter come from the "Join keys & filters" section. */
+  model.USED_AS = [
+    { id: 'Value shown', label: 'Value shown' },
+    { id: 'Calc input', label: 'Calculation input' }
+  ];
+  model.TRANSFORMS = ['Direct copy', 'Renamed only', 'Lookup / code translation', 'Derived / calculated'];
+
+  /** Wizard steps (FR-19). */
+  model.STEPS = ['Business field', 'Application DB → DWH DB', 'DWH DB → Extraction', 'Screens & navigation', 'Review & submit'];
+
+  /**
+   * An empty mapping as the wizard starts it. Workflow is where it is in review
+   * (draft, review, returned, approved); the status users see is worked out
+   * from it by model.status (FR-34), never typed.
+   */
+  model.newMapping = function () {
+    return {
+      field: '', domain: '', description: '', owner: '', tags: [], cr: '', targetRelease: '', requestedOnly: false,
+      app: [{ table: '', column: '', usedAs: 'Value shown' }],
+      dwh: [{ table: '', column: '', transform: 'Direct copy', rule: '' }],
+      ext: [{ table: '', column: '', rule: 'Direct copy', job: '' }],
+      notExtracted: false,
+      appFields: [], portalFields: [], screens: [],
+      workflow: 'draft', reviewers: [], version: 0
+    };
+  };
+
+  /** Next mapping ID: MAP-nnn, one more than the highest in the file. */
+  model.nextMappingId = function (mapDoc, taken) {
+    var max = 0;
+    model.list(mapDoc, 'mappings').forEach(function (m) {
+      var x = /^MAP-(\d+)$/.exec(m.id || '');
+      if (x) { max = Math.max(max, Number(x[1])); }
+    });
+    for (var n = max + 1; ; n++) {
+      var id = 'MAP-' + (n < 10 ? '00' + n : n < 100 ? '0' + n : n);
+      if (!taken || !taken(id)) { return id; }
+    }
+  };
+
+  /** The other mapping with this business field name (case and spaces ignored), or null (US-08 AC-2). */
+  model.duplicateOf = function (mapDoc, name, selfId) {
+    var k = lower(name).replace(/\s+/g, ' ');
+    if (!k) { return null; }
+    return model.list(mapDoc, 'mappings').filter(function (m) {
+      return m.id !== selfId && lower(m.field).replace(/\s+/g, ' ') === k;
+    })[0] || null;
+  };
+
+  /** A table's column record, or null. */
+  model.column = function (master, tableId, columnId) {
+    var t = model.get(master, 'tables', tableId);
+    return t ? (t.columns || []).filter(function (c) { return c.id === columnId; })[0] || null : null;
+  };
+
+  /** "APP_A.CAPITAL_CALL.COMMITMENT_ID" for a reference, or '' when it is not complete. */
+  model.refName = function (master, tableId, columnId) {
+    var t = model.get(master, 'tables', tableId);
+    var c = model.column(master, tableId, columnId);
+    return t && c ? model.tableName(t) + '.' + c.name : '';
+  };
+
+  /** Sources that carry or compute the value (not join keys or filters). */
+  model.valueSources = function (m) {
+    return (m.app || []).filter(function (r) { return r.usedAs !== 'Join key' && r.usedAs !== 'Filter'; });
+  };
+  model.joins = function (m) { return (m.app || []).filter(function (r) { return r.usedAs === 'Join key'; }); };
+  model.filters = function (m) { return (m.app || []).filter(function (r) { return r.usedAs === 'Filter'; }); };
+
+  function filled(r) { return !!(r && (r.table || r.column)); }
+
+  /**
+   * Checks of one wizard step (FR-19). Returns { field: message }; keys match
+   * the form field names of the wizard (e.g. "app.1.column"). ctx = { master,
+   * mappings, config }. "Requested only" makes steps 2 and 3 optional: rows the
+   * user filled in are still checked.
+   */
+  model.checkStep = function (step, m, ctx) {
+    var e = {};
+    var opt = !!m.requestedOnly;
+    if (step === 1) {
+      if (!String(m.field || '').trim()) { e.field = 'Enter the business field name'; }
+      else {
+        var dup = model.duplicateOf(ctx.mappings, m.field, m.id);
+        if (dup) { e.field = 'A mapping called ' + dup.field + ' already exists'; }
+      }
+      if (!m.domain || !model.get(ctx.config, 'domains', m.domain)) { e.domain = 'Choose the domain'; }
+      if (String(m.cr || '').trim() && !String(m.targetRelease || '').trim()) { e.targetRelease = 'Enter the target release for ' + m.cr; }
+    }
+    if (step === 2) {
+      var vals = model.valueSources(m);
+      var any = vals.some(filled);
+      (m.app || []).forEach(function (r, i) {
+        var isJoin = r.usedAs === 'Join key';
+        var isFilter = r.usedAs === 'Filter';
+        if (!filled(r) && !isJoin && !isFilter && (opt || any)) { return; }
+        if (!r.table) { e['app.' + i + '.table'] = 'Choose the table'; }
+        else if (!r.column) { e['app.' + i + '.column'] = 'Choose the column'; }
+        if (!isJoin && !isFilter && !r.usedAs) { e['app.' + i + '.usedAs'] = 'Choose how it is used'; }
+        if (isJoin && !(r.joinsTo && r.joinsTo.table && r.joinsTo.column)) { e['app.' + i + '.joinsTo'] = 'Choose the column it joins to'; }
+        if (isFilter && !String(r.condition || '').trim()) { e['app.' + i + '.condition'] = "Enter the condition, e.g. <> 'CANCELLED'"; }
+      });
+      var d = (m.dwh || [])[0] || {};
+      if (!(opt && !filled(d))) {
+        if (!d.table) { e['dwh.0.table'] = 'Choose the DWH table'; }
+        else if (!d.column) { e['dwh.0.column'] = 'Choose the DWH column'; }
+        if (model.TRANSFORMS.indexOf(d.transform) === -1) { e['dwh.0.transform'] = 'Choose the transformation'; }
+      }
+      if (vals.filter(filled).length > 1 && !String(d.rule || '').trim()) {
+        e['dwh.0.rule'] = 'Calculation required when there is more than one source';
+      }
+    }
+    if (step === 3 && !m.notExtracted) {
+      var rows = m.ext || [];
+      var anyExt = rows.some(filled);
+      var hasJobs = model.list(ctx.config, 'jobs').length > 0;
+      rows.forEach(function (r, i) {
+        if (!filled(r) && (opt || anyExt)) { return; }
+        if (!r.table) { e['ext.' + i + '.table'] = 'Choose the extraction table, or record it as not extracted yet'; }
+        else if (!r.column) { e['ext.' + i + '.column'] = 'Choose the column'; }
+        if (hasJobs && !r.job) { e['ext.' + i + '.job'] = 'Choose the job that loads it'; }
+      });
+      if (!rows.length && !opt) { e['ext.0.table'] = 'Add an extraction target, or record it as not extracted yet'; }
+    }
+    if (step === 4) {
+      (m.screens || []).forEach(function (s, i) {
+        if (s.screen && !s.field) { e['screens.' + i + '.field'] = 'Choose the field on this screen'; }
+      });
+    }
+    if (step === 5) {
+      if (!(m.reviewers || []).length) { e.reviewers = 'Choose who reviews it'; }
+    }
+    return e;
+  };
+
+  function typeOf(master, ref) {
+    var c = ref && model.column(master, ref.table, ref.column);
+    return c ? model.parseType(c.type) : null;
+  }
+
+  /**
+   * Is moving a value of type a into type b a mismatch? Returns the reason or ''.
+   * Different families (text, number, date) always are; a smaller size or scale
+   * in the same family may cut values (FR-19 step 5, FR-24).
+   */
+  model.typeMismatch = function (a, b) {
+    if (!a || !b) { return ''; }
+    if (a.family !== b.family) { return a.text + ' → ' + b.text + ': different kinds of data'; }
+    if (a.size !== null && b.size !== null && b.size < a.size) { return a.text + ' → ' + b.text + ': may cut values'; }
+    if (a.scale !== null && b.scale !== null && b.scale < a.scale) { return a.text + ' → ' + b.text + ': loses decimals'; }
+    return '';
+  };
+
+  /**
+   * Step 5 checks (FR-19, US-12 AC-1) of a record (model.toRecord):
+   * [{ level: 'error' | 'warn' | 'ok', check, text }].
+   * Submitting is allowed when there is no error ("checks pass or only warn").
+   */
+  model.reviewChecks = function (m, ctx) {
+    var out = [];
+    var dup = model.duplicateOf(ctx.mappings, m.field, m.id);
+    out.push(dup ? { level: 'error', check: 'duplicate', text: 'A mapping called ' + dup.field + ' already exists (' + dup.id + ')' }
+      : { level: 'ok', check: 'duplicate', text: 'No other mapping has this name' });
+
+    var vals = model.valueSources(m).filter(filled);
+    var dwh = ((m.dwh || [])[0]) || {};
+    var ext = (m.ext || []).filter(filled);
+    var missing = [];
+    if (!vals.length) { missing.push('Application DB'); }
+    if (!filled(dwh)) { missing.push('DWH DB'); }
+    if (!ext.length && !m.notExtracted) { missing.push('Extraction'); }
+    if (!((m.appFields || []).length + (m.portalFields || []).length)) { missing.push('Screens'); }
+    if (missing.length) {
+      out.push({ level: 'warn', check: 'layers', text: 'Nothing recorded for: ' + missing.join(', ') + (m.requestedOnly ? ' (allowed for Requested only)' : '') });
+    } else {
+      out.push({ level: 'ok', check: 'layers', text: 'Every layer has an entry' });
+    }
+    if (m.notExtracted) { out.push({ level: 'warn', check: 'layers', text: 'Not extracted yet: once approved it shows as Gap' }); }
+
+    var mism = [];
+    var dt = typeOf(ctx.master, dwh);
+    model.valueSources(m).forEach(function (r) {
+      if (r.usedAs !== 'Value shown') { return; }
+      var why = model.typeMismatch(typeOf(ctx.master, r), dt);
+      if (why) { mism.push(model.refName(ctx.master, r.table, r.column) + ' to DWH: ' + why); }
+    });
+    ext.forEach(function (r) {
+      var why = model.typeMismatch(dt, typeOf(ctx.master, r));
+      if (why) { mism.push('DWH to ' + model.refName(ctx.master, r.table, r.column) + ': ' + why); }
+    });
+    out.push(mism.length ? { level: 'warn', check: 'types', text: 'Data type mismatch: ' + mism.join('; ') }
+      : { level: 'ok', check: 'types', text: 'Data types match between layers' });
+
+    var noUse = (m.app || []).filter(function (r) { return filled(r) && !r.usedAs; }).length;
+    out.push(noUse ? { level: 'error', check: 'usedAs', text: noUse + ' source column' + (noUse > 1 ? 's have' : ' has') + ' no "Used as"' }
+      : { level: 'ok', check: 'usedAs', text: 'Every source column says how it is used' });
+    return out;
+  };
+
+  /** Workflows the wizard may edit; a mapping in review or approved is changed another way (FR-27, FR-11). */
+  model.EDITABLE = ['requested', 'draft', 'returned'];
+
+  /** Uses a retired table or column? */
+  function usesRetired(master, m) {
+    return refs(m).some(function (r) {
+      var t = model.get(master, 'tables', r.table);
+      var c = model.column(master, r.table, r.column);
+      return (t && t.retired) || (c && c.retired);
+    });
+  }
+
+  /**
+   * Status shown to users (FR-34), worked out from the record. Workflow is
+   * requested (saved with "Requested only"), draft, review, returned or
+   * approved. Needs re-check
+   * comes with Releases & CRs (FR-35) in a later increment.
+   */
+  model.status = function (m, master) {
+    var wf = m.workflow || 'draft';
+    if (wf === 'requested') { return 'Requested'; }
+    if (wf === 'review') { return 'In review'; }
+    if (wf === 'returned') { return 'Returned'; }
+    if (wf !== 'approved') {
+      return 'Draft';
+    }
+    var hasExt = (m.ext || []).some(filled);
+    var complete = model.valueSources(m).some(filled) && filled((m.dwh || [])[0]) && hasExt && !m.notExtracted &&
+      ((m.appFields || []).length + (m.portalFields || []).length > 0);
+    return complete && !usesRetired(master, m) ? 'Complete' : 'Gap';
+  };
+
+  /**
+   * The record the wizard saves, from its working copy: blank rows dropped,
+   * screen rows turned into appFields / portalFields (FR-4: IDs only).
+   */
+  model.toRecord = function (m, master) {
+    var r = clone(m);
+    r.field = String(r.field || '').trim();
+    r.app = (r.app || []).filter(filled);
+    r.dwh = (r.dwh || []).filter(filled);
+    r.ext = r.notExtracted ? [] : (r.ext || []).filter(filled);
+    r.appFields = [];
+    r.portalFields = [];
+    (r.screens || []).forEach(function (s) {
+      var scr = model.get(master, 'screens', s.screen);
+      if (!scr || !s.field) { return; }
+      var list = scr.app === 'APP_A' ? r.appFields : r.portalFields;
+      if (list.indexOf(s.field) === -1) { list.push(s.field); }
+    });
+    delete r.screens;
+    return r;
+  };
+
+  /** The wizard's working copy of a saved record: screen rows rebuilt from the field IDs. */
+  model.toWorking = function (rec, master) {
+    var m = clone(rec);
+    var base = model.newMapping();
+    Object.keys(base).forEach(function (k) { if (m[k] === undefined) { m[k] = base[k]; } });
+    if (!m.app.length) { m.app = base.app; }
+    if (!m.dwh.length) { m.dwh = base.dwh; }
+    if (!m.ext.length) { m.ext = base.ext; }
+    m.screens = [].concat(m.appFields || [], m.portalFields || []).map(function (fid) {
+      var f = model.get(master, 'screenFields', fid);
+      var scr = f ? model.get(master, 'screens', f.screen) : null;
+      return { app: scr ? scr.app : 'DWA_PORTAL', screen: f ? f.screen : '', field: fid };
+    });
+    return m;
+  };
+
   /* Node export for the automated tests. */
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = model;

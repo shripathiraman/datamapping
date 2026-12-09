@@ -31,6 +31,8 @@ SOURCES = [
     "dmh-screen-tables.js",
     "dmh-screen-registry.js",
     "dmh-screen-admin.js",
+    "dmh-screen-wizard.js",
+    "dmh-screen-mywork.js",
     "dmh-app.js",
 ]
 
