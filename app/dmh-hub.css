@@ -102,7 +102,9 @@
 #dmh-root .dmh-table tr.dmh-sel td { background: #fff7e6; }
 #dmh-root .dmh-table tr.dmh-retired td { color: var(--dmh-muted); text-decoration: line-through; }
 #dmh-root .dmh-table tr.dmh-retired td:nth-child(n+5) { text-decoration: none; }
-#dmh-root .dmh-actions { white-space: nowrap; text-align: right; }
+#dmh-root .dmh-actions { text-align: right; }
+#dmh-root .dmh-actions > * { white-space: nowrap; }
+#dmh-root .dmh-two > *, #dmh-root .dmh-split > * { min-width: 0; }
 #dmh-root .dmh-num { text-align: right; font-variant-numeric: tabular-nums; width: 32px; }
 
 /* ---- Text bits ---- */
