@@ -145,7 +145,7 @@ The [Data model](https://claude.ai/artifact/NayNNDGvv87BfRPewcUgme#artboard-Data
 #### Master data: tables, screens, fields, jobs
 
 - FR-1: The hub keeps a **table register**: per layer (Application DB, DWH DB, Extraction), each table with schema, name and its columns (name, data type with length/precision, key flag, nullable). Tables are added by import (FR-28) or one at a time by an admin. A table or column in use by a mapping cannot be deleted; it can be marked **Retired**, which flags its mappings Gap.
-- FR-2: The **screen registry** records each screen of Application A and of the portal once: application, screen ID (unique), screen name, navigation path built one menu level at a time, optional URL, and a screenshot (PNG or JPG, up to 2 MB).
+- FR-2: The **screen registry** records each screen of every configured application (FR-41; by default Application A and the portal) once: application, screen ID (unique), screen name, navigation path built one menu level at a time, optional URL, and a screenshot (PNG or JPG, up to 2 MB).
 - FR-3: Each screen holds its **field list**: label, position number, kind (Input, Read-only, Column, Filter, Total, Technical) and an optional marker on the screenshot (x and y as a share of the image, 0 to 1). Fields are added one at a time or imported from Excel. A Technical field is listed but not counted in coverage.
 - FR-4: Renaming a screen, a menu level, a field label, a table or a column is done once in the register, and every mapping that points at it shows the new name. Mappings store IDs, never names.
 - FR-5: The **jobs register** (Admin settings) lists each extraction job: name, schedule (time of day and days, or interval), the tables it reads and the tables it loads. The Application DB to DWH sync is a fixed 5-minute interval, set once in Admin settings.
@@ -230,7 +230,7 @@ The [Data model](https://claude.ai/artifact/NayNNDGvv87BfRPewcUgme#artboard-Data
 - FR-38: Saving writes only the records the user changed. Before writing, the hub re-reads the attachment version. If someone else saved since it was loaded, the hub reloads, re-applies the user's changed records, and saves, unless the same record was changed by both; then it shows both versions and asks which to keep, in a dialog inside the page. Two people working on different mappings never see a conflict.
 - FR-39: Roles are kept in Admin settings: hub admins, and per domain its owner and reviewers. Anyone who can view the page can read everything and use Search, Browse, Impact and Dashboard. Recording and importing need Add Attachment permission on the page. Approving needs to be a reviewer of that domain. When Confluence reports that the user may not add attachments, every save, import and approve button is disabled and the top bar says why ("Read-only - you do not have Add Attachment permission on this page").
 - FR-40: Every save records who and when on each changed record, and every approved change is a new version of the mapping. Versions are never deleted.
-- FR-41: **Admin settings** (screen 12): domains with owner and reviewers, hub admins, jobs register (FR-5), the DWH sync interval, aliases for one-click import fixes, and the current release (read-only, set by Go live).
+- FR-41: **Admin settings** (screen 12): applications whose screens are registered (any number, each named by the admin and given a role: source application, whose screen fields are a mapping's `appFields`, or reporting portal, `portalFields`; an application with screens cannot be deleted or change role), domains with owner and reviewers, hub admins, jobs register (FR-5), the DWH sync interval, aliases for one-click import fixes, and the current release (read-only, set by Go live).
 
 ### User Experience
 
@@ -475,4 +475,5 @@ Durations are estimates for one developer plus a BA; they become dates at kick-o
 | Version | Date | Author | Changes |
 | --- | --- | --- | --- |
 | 0.2 | 2026-12-09 | Shripathi Raman R | Build increment 1: `dmh-screen-tables.js` added to the source files; columns have IDs and mappings refer to them by ID (Data model). Platform settled: Confluence Data Center, same 10.2.14 instance as the Sprint Capacity Planner (Technical Considerations, Open Questions, Resolved) |
+| 0.3 | 2026-12-09 | Shripathi Raman R | Applications are configurable (FR-2, FR-41): admins name any number of applications, each a source application or a reporting portal, instead of the fixed Application A and portal |
 | 0.1 | 2026-12-08 | Shripathi Raman R | Initial draft from the design canvas and the design discussion of 23 Nov to 1 Dec 2026; adds My work and Releases & CRs (agreed in principle 1 Dec), Admin settings, record-level merge on save |

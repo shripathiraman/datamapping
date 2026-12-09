@@ -39,10 +39,21 @@
     { id: 'EXTRACT', code: 'EXT', label: 'Extraction' }
   ];
 
-  /** Applications that have screens. */
-  model.APPS = [
-    { id: 'APP_A', label: 'Application A' },
-    { id: 'DWA_PORTAL', label: 'Data Web Analytics portal' }
+  /**
+   * Applications that have screens are configured by hub admins (config file,
+   * collection "apps"): any number, each with a name and a role. The role is
+   * what lineage and coverage need: a source application is where users enter
+   * data (its screens go in a mapping's appFields), a reporting portal shows
+   * extracted data (portalFields). Until an admin saves applications, these
+   * two defaults are used.
+   */
+  model.ROLES = [
+    { id: 'source', label: 'Source application', hint: 'users enter or see data that is stored in the Application DB' },
+    { id: 'portal', label: 'Reporting portal', hint: 'shows data that comes from the extraction layer' }
+  ];
+  model.DEFAULT_APPS = [
+    { id: 'APP_A', name: 'Application A', role: 'source' },
+    { id: 'DWA_PORTAL', name: 'Data Web Analytics portal', role: 'portal' }
   ];
 
   /** Kinds of field on a screen (FR-3). Technical fields are not counted in coverage. */
@@ -55,8 +66,23 @@
   model.layer = function (id) {
     return model.LAYERS.filter(function (l) { return l.id === id; })[0] || null;
   };
-  model.app = function (id) {
-    return model.APPS.filter(function (a) { return a.id === id; })[0] || null;
+  model.role = function (id) {
+    return model.ROLES.filter(function (r) { return r.id === id; })[0] || null;
+  };
+
+  /** The applications of the hub: source applications first, then portals, by name. */
+  model.apps = function (configDoc) {
+    var stored = configDoc ? model.list(configDoc, 'apps') : [];
+    var list = (stored.length ? stored : model.DEFAULT_APPS).slice();
+    return list.sort(function (a, b) {
+      if (a.role !== b.role) { return a.role === 'source' ? -1 : 1; }
+      return String(a.name).toLowerCase() < String(b.name).toLowerCase() ? -1 : 1;
+    });
+  };
+
+  /** One application by id, or null. */
+  model.app = function (configDoc, id) {
+    return model.apps(configDoc).filter(function (a) { return a.id === id; })[0] || null;
   };
 
   /* ------------------------------------------------------------------ */
@@ -274,10 +300,10 @@
     return e;
   };
 
-  /** Screen (FR-2, US-02 AC-2 and AC-3). isNew: the ID must not exist yet. */
-  model.checkScreen = function (master, s, isNew) {
+  /** Screen (FR-2, US-02 AC-2 and AC-3). isNew: the ID must not exist yet. configDoc: the applications. */
+  model.checkScreen = function (master, s, isNew, configDoc) {
     var e = {};
-    if (!model.app(s.app)) { e.app = 'Choose the application'; }
+    if (!model.app(configDoc, s.app)) { e.app = 'Choose the application'; }
     var path = (s.navPath || []).map(function (p) { return String(p || '').trim(); });
     if (!path.length || path.some(function (p) { return !p; })) { e.navPath = 'Add each menu level, none empty'; }
     if (!String(s.name || '').trim()) { e.name = 'Enter the screen name'; }
@@ -287,6 +313,25 @@
       e.id = 'Screen ID ' + s.id + ' is already registered';
     }
     return e;
+  };
+
+  /** Application (admin settings): name required and unique, a known role. */
+  model.checkApp = function (configDoc, a) {
+    var e = {};
+    if (!String(a.name || '').trim()) { e.name = 'Enter the application name'; }
+    else if (model.apps(configDoc).some(function (x) { return x.id !== a.id && lower(x.name) === lower(a.name); })) {
+      e.name = 'An application called ' + String(a.name).trim() + ' exists';
+    }
+    if (!model.role(a.role)) { e.role = 'Choose the role'; }
+    return e;
+  };
+
+  /** ID for a new application from its name, e.g. "Murex front office" -> MUREX_FRONT_OFFICE. Fixed once saved. */
+  model.appId = function (configDoc, name) {
+    var base = upper(name).replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24) || 'APP';
+    var id = base;
+    for (var n = 2; model.app(configDoc, id); n++) { id = base + '_' + n; }
+    return id;
   };
 
   /** Field on a screen (FR-3). */
@@ -689,9 +734,10 @@
 
   /**
    * The record the wizard saves, from its working copy: blank rows dropped,
-   * screen rows turned into appFields / portalFields (FR-4: IDs only).
+   * screen rows turned into appFields (source applications) and portalFields
+   * (reporting portals) by the role of the screen's application (FR-4: IDs only).
    */
-  model.toRecord = function (m, master) {
+  model.toRecord = function (m, master, configDoc) {
     var r = clone(m);
     r.field = String(r.field || '').trim();
     r.app = (r.app || []).filter(filled);
@@ -702,15 +748,23 @@
     (r.screens || []).forEach(function (s) {
       var scr = model.get(master, 'screens', s.screen);
       if (!scr || !s.field) { return; }
-      var list = scr.app === 'APP_A' ? r.appFields : r.portalFields;
+      var a = model.app(configDoc, scr.app);
+      var list = a && a.role === 'source' ? r.appFields : r.portalFields;
       if (list.indexOf(s.field) === -1) { list.push(s.field); }
     });
     delete r.screens;
     return r;
   };
 
+  /** The application a new screen row in the wizard starts with: the first portal, else the first application. */
+  model.defaultScreenApp = function (configDoc) {
+    var apps = model.apps(configDoc);
+    var p = apps.filter(function (a) { return a.role === 'portal'; })[0] || apps[0];
+    return p ? p.id : '';
+  };
+
   /** The wizard's working copy of a saved record: screen rows rebuilt from the field IDs. */
-  model.toWorking = function (rec, master) {
+  model.toWorking = function (rec, master, configDoc) {
     var m = clone(rec);
     var base = model.newMapping();
     Object.keys(base).forEach(function (k) { if (m[k] === undefined) { m[k] = base[k]; } });
@@ -720,7 +774,7 @@
     m.screens = [].concat(m.appFields || [], m.portalFields || []).map(function (fid) {
       var f = model.get(master, 'screenFields', fid);
       var scr = f ? model.get(master, 'screens', f.screen) : null;
-      return { app: scr ? scr.app : 'DWA_PORTAL', screen: f ? f.screen : '', field: fid };
+      return { app: scr ? scr.app : model.defaultScreenApp(configDoc), screen: f ? f.screen : '', field: fid };
     });
     return m;
   };

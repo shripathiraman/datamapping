@@ -34,7 +34,7 @@
 
   function start(route) {
     var rec = route.id === 'new' ? null : model.get(mappings(), 'mappings', route.id);
-    var m = rec ? model.toWorking(rec, master()) : model.newMapping();
+    var m = rec ? model.toWorking(rec, master(), config()) : model.newMapping();
     state.wiz = {
       routeId: route.id, id: rec ? rec.id : null, base: rec, m: m,
       step: 1, reached: rec ? 5 : 1, dirty: false, savedAt: null, marking: null
@@ -216,7 +216,7 @@
     var mark = scr && scr.screenshot && fld
       ? '<button type="button" class="dmh-link" data-act="mark" data-i="' + i + '" data-test="mark" data-write>' + (fld.pin ? 'Move marker' : 'Place marker') + '</button>' : '';
     return '<div class="dmh-screenrow" data-row-i="' + i + '" data-test="screen-row"><div class="dmh-cols">' +
-      cell('<select name="' + p + 'app" data-rerender>' + model.APPS.map(function (a) { return opt(a.id, a.label, r.app); }).join('') + '</select>', p + 'app') +
+      cell('<select name="' + p + 'app" data-rerender>' + model.apps(config()).map(function (a) { return opt(a.id, a.name, r.app); }).join('') + '</select>', p + 'app') +
       cell('<select name="' + p + 'screen" data-rerender data-test="screen-select">' + opt('', 'Choose screen', r.screen) + list.map(function (s) {
         return opt(s.id, s.name + ' · ' + s.id, r.screen);
       }).join('') + '</select>', p + 'screen') +
@@ -250,7 +250,7 @@
   }
 
   function step4(m) {
-    return '<h2>4 · Screens &amp; navigation</h2><p class="dmh-hint">Each screen of Application A or the portal where users see this value, and the field on it.</p>' +
+    return '<h2>4 · Screens &amp; navigation</h2><p class="dmh-hint">Each screen where users see this value, in any application, and the field on it.</p>' +
       '<div data-test="screen-rows">' + ((m.screens || []).map(screenRow).join('') || '<p class="dmh-empty">No screen yet.</p>') + '</div>' +
       '<button type="button" class="dmh-btn" data-act="add-screen" data-test="add-screen">+ Add a screen</button>' + markerPanel(m);
   }
@@ -311,7 +311,7 @@
   }
 
   function step5(m) {
-    var checks = model.reviewChecks(model.toRecord(m, master()), ctx());
+    var checks = model.reviewChecks(model.toRecord(m, master(), config()), ctx());
     var comment = m.workflow === 'returned' && m.reviewComment
       ? '<div class="dmh-note dmh-note-bad" data-test="review-comment"><b>Returned by ' + esc(m.reviewComment.by || 'the reviewer') +
         (m.reviewComment.at ? ', ' + esc(ui.when(m.reviewComment.at)) : '') + ':</b> ' + esc(m.reviewComment.text) + '</div>' : '';
@@ -334,7 +334,7 @@
       ? 'It is waiting for review' + ((rec.reviewers || []).length ? ' by ' + rec.reviewers.join(', ') : '') + '. Withdraw it from My work to change it.'
       : 'Changing an approved mapping comes with the mapping page in a later increment.';
     return '<div class="dmh-page-head"><h1>' + esc(rec.id) + ' · ' + esc(rec.field) + ' <span class="dmh-badge" data-test="status">' + esc(st) + '</span></h1></div>' +
-      '<div class="dmh-card" data-test="read-only-mapping"><p class="dmh-note">' + esc(why) + '</p>' + summary(model.toWorking(rec, master())) + '</div>';
+      '<div class="dmh-card" data-test="read-only-mapping"><p class="dmh-note">' + esc(why) + '</p>' + summary(model.toWorking(rec, master(), config())) + '</div>';
   }
 
   function page(m) {
@@ -420,7 +420,7 @@
    */
   function persist(workflow, okText, tries) {
     var w = wiz();
-    var rec = model.toRecord(w.m, master());
+    var rec = model.toRecord(w.m, master(), config());
     var isNew = !w.id;
     rec.id = w.id || model.nextMappingId(mappings());
     rec.workflow = workflow;
@@ -494,7 +494,7 @@
   function submit() {
     var w = wiz();
     if (!validate(1, 5)) { return; }
-    var blocking = model.reviewChecks(model.toRecord(w.m, master()), ctx()).filter(function (c) { return c.level === 'error'; });
+    var blocking = model.reviewChecks(model.toRecord(w.m, master(), config()), ctx()).filter(function (c) { return c.level === 'error'; });
     if (blocking.length) {
       ui.toast('Fix the checks marked ✕ before you submit', true);
       return;
@@ -692,7 +692,7 @@
         if (act === 'add-join') { addRow('app', { table: '', column: '', usedAs: 'Join key', joinsTo: { table: '', column: '' } }); }
         if (act === 'add-filter') { addRow('app', { table: '', column: '', usedAs: 'Filter', condition: '' }); }
         if (act === 'add-ext') { addRow('ext', { table: '', column: '', rule: 'Direct copy', job: '' }); }
-        if (act === 'add-screen') { addRow('screens', { app: 'DWA_PORTAL', screen: '', field: '' }); }
+        if (act === 'add-screen') { addRow('screens', { app: model.defaultScreenApp(config()), screen: '', field: '' }); }
         if (act === 'drop-row') {
           m[b.getAttribute('data-list')].splice(i, 1);
           w.marking = null;
