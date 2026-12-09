@@ -5,6 +5,7 @@ from the Sprint Capacity Planner: saving with many editors (FR-38), read-only mo
 
 Run: python3 tests/ui_platform.py
 """
+import os
 import sys
 
 from fixtures import all_files, att, config
@@ -122,10 +123,9 @@ def _(app):
 @test("US-28 AC-4 A typo in the settings block stops the hub with a clear message")
 def _(app):
     app.open(all_files())
-    app.page.route("**/dmh-macro.html", lambda route: route.fulfill(
-        status=200, content_type="text/html",
-        body=open(__file__.replace("tests/ui_platform.py", "dmh-macro.html").replace("tests\\ui_platform.py", "dmh-macro.html"), encoding="utf-8").read()
-        .replace('"jiraServer": ""', '"jiraServer": "",')))
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dmh-macro.html"), encoding="utf-8") as f:
+        macro = f.read().replace('"jiraServer": ""', '"jiraServer": "",')
+    app.page.route("**/dmh-macro.html", lambda route: route.fulfill(status=200, content_type="text/html", body=macro))
     app.reload(wait=False)
     app.page.wait_for_selector("[data-test=load-error]", timeout=8000)
     t = app.text("[data-test=load-error]")

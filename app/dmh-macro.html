@@ -90,7 +90,7 @@
         { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' })
         .then(function (r) { if (!r.ok) { throw new Error('page lookup failed (HTTP ' + r.status + ')'); } return r.json(); })
         .then(function (b) {
-          if (b && b.results && b.results[0]) { return String(b.results[0].id); }
+          if (b && b.results && b.results[0] && /^\d+$/.test(String(b.results[0].id))) { return String(b.results[0].id); }
           throw new Error('no page titled "' + p.title + '" in space ' + p.space);
         });
     }
@@ -99,7 +99,9 @@
     window.DMH.loader = { urls: [] };
     function url(name) {
       if (BASE) { return BASE + name; }
-      return CTX + '/download/attachments/' + PID + '/' + encodeURIComponent(name) + '?api=v2' + (VER[name] ? '&v=' + VER[name] : '');
+      // Only digits reach the address: the page id comes from the settings block or a REST answer.
+      return CTX + '/download/attachments/' + encodeURIComponent(String(PID)) + '/' + encodeURIComponent(name) + '?api=v2' +
+        (VER[name] ? '&v=' + encodeURIComponent(String(VER[name])) : '');
     }
 
     /* ---- 4. Why a file did not load: the headers Confluence returned ---- */

@@ -12,10 +12,12 @@
   <meta name="ajs-context-path" content="">
   <meta name="ajs-page-id" content="900100">
   <script>
-    document.write('<meta name="ajs-current-user-fullname" content="' +
-      (localStorage.getItem('dmh-mock-user') || 'Shripathi Raman').replace(/[&"<>]/g, function (c) {
-        return { '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' }[c];
-      }) + '">');
+    (function () {
+      var m = document.createElement('meta');
+      m.name = 'ajs-current-user-fullname';
+      m.content = localStorage.getItem('dmh-mock-user') || 'Shripathi Raman';
+      document.head.appendChild(m);
+    }());
   </script>
   <script src="mock-env.js"></script>
   <style>

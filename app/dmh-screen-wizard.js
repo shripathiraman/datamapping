@@ -55,12 +55,14 @@
   function setPath(obj, path, value) {
     var keys = path.split('.');
     var o = obj;
-    for (var i = 0; i < keys.length - 1; i++) {
+    for (var i = 0; i < keys.length; i++) {
       var k = keys[i];
-      if (o[k] === undefined || o[k] === null) { o[k] = /^\d+$/.test(keys[i + 1]) ? [] : {}; }
+      // Form names are ours, but never let one reach an object's prototype.
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') { return; }
+      if (i === keys.length - 1) { o[k] = value; return; }
+      if (!Object.prototype.hasOwnProperty.call(o, k) || o[k] === undefined || o[k] === null) { o[k] = /^\d+$/.test(keys[i + 1]) ? [] : {}; }
       o = o[k];
     }
-    o[keys[keys.length - 1]] = value;
   }
 
   function changed() {
