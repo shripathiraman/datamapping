@@ -34,12 +34,21 @@
 
   function start(route) {
     var rec = route.id === 'new' ? null : model.get(mappings(), 'mappings', route.id);
-    var m = rec ? model.toWorking(rec, master(), config()) : model.newMapping();
+    var live = model.isLive(rec);
+    var m = rec ? model.toWorking(model.proposed(rec), master(), config()) : model.newMapping();
+    if (live && !rec.pending) {
+      // A new change to an approved mapping starts from the live version, as a draft (decided 9 Dec 2026).
+      m.workflow = 'draft';
+      m.reviewers = [];
+      ['reviewComment', 'submittedBy', 'submittedAt', 'approvedBy', 'approvedAt'].forEach(function (k) { delete m[k]; });
+    }
+    delete m.isChange;
     state.wiz = {
-      routeId: route.id, id: rec ? rec.id : null, base: rec, m: m,
+      routeId: route.id, id: rec ? rec.id : null, base: rec, m: m, isChange: live,
       step: 1, reached: rec ? 5 : 1, dirty: false, savedAt: null, marking: null
     };
     if (rec && m.workflow === 'returned') { state.wiz.step = 5; }
+    if (state.openStep && state.openStep.id === route.id) { state.wiz.step = state.openStep.step; state.openStep = null; }
   }
 
   /** Set a value by its form name, e.g. "app.1.joinsTo.table". */
@@ -256,7 +265,7 @@
   }
 
   function reviewerChoice(m) {
-    var submitter = (wiz().base && wiz().base.createdBy) || state.user;
+    var submitter = (!wiz().isChange && wiz().base && wiz().base.createdBy) || state.user;
     var d = model.get(config(), 'domains', m.domain);
     var names = ((d && d.reviewers) || []).filter(function (n) { return n.toLowerCase() !== String(submitter).toLowerCase(); });
     var gov = model.settings(config()).governance;
@@ -271,7 +280,7 @@
   /** Default reviewer: the domain owner, else the first domain reviewer, else governance (US-04). */
   function defaultReviewers(m) {
     if ((m.reviewers || []).length) { return; }
-    var submitter = (wiz().base && wiz().base.createdBy) || state.user;
+    var submitter = (!wiz().isChange && wiz().base && wiz().base.createdBy) || state.user;
     var r = model.reviewersFor(config(), m.domain, submitter);
     var d = model.get(config(), 'domains', m.domain);
     if (r.via === 'domain') { m.reviewers = [d && r.reviewers.indexOf(d.owner) !== -1 ? d.owner : r.reviewers[0]]; }
@@ -330,12 +339,12 @@
 
   function readOnlyView(rec) {
     var st = model.status(rec, master());
-    var why = rec.workflow === 'review'
-      ? 'It is waiting for review' + ((rec.reviewers || []).length ? ' by ' + rec.reviewers.join(', ') : '') + '. Withdraw it from My work to change it.'
-      : 'Changing an approved mapping comes with the mapping page in a later increment.';
+    var p = model.proposed(rec);
+    var why = (p.isChange ? 'A change to this mapping is waiting for review' : 'It is waiting for review') +
+      ((p.reviewers || []).length ? ' by ' + p.reviewers.join(', ') : '') + '. Withdraw it from My work to change it.';
     return '<div class="dmh-page-head"><h1>' + esc(rec.id) + ' · ' + esc(rec.field) + ' <span class="dmh-badge" data-test="status">' + esc(st) + '</span></h1></div>' +
       '<div class="dmh-card" data-test="read-only-mapping"><p class="dmh-note">' + esc(why) +
-      ' <a class="dmh-link" href="' + ui.href('mapping', rec.id) + '" data-test="open-mapping">Open the mapping page</a></p>' + summary(model.toWorking(rec, master(), config())) + '</div>';
+      ' <a class="dmh-link" href="' + ui.href('mapping', rec.id) + '" data-test="open-mapping">Open the mapping page</a></p>' + summary(model.toWorking(p, master(), config())) + '</div>';
   }
 
   function page(m) {
@@ -348,7 +357,7 @@
         '<span class="dmh-step-n">' + n + '</span> ' + esc(label) + optional + '</button></li>';
     }).join('');
     var body = [step1, step2, step3, step4, step5][w.step - 1](m);
-    var title = w.id ? 'Edit ' + w.id + (w.base && w.base.field ? ' · ' + w.base.field : '') : 'New mapping';
+    var title = w.isChange ? 'Change ' + w.id + (w.base && w.base.field ? ' · ' + w.base.field : '') : w.id ? 'Edit ' + w.id + (w.base && w.base.field ? ' · ' + w.base.field : '') : 'New mapping';
     var st = w.base ? model.status(w.base, master()) : '';
     var saved = w.dirty ? 'Unsaved changes' : w.savedAt ? 'Draft saved at ' + w.savedAt : w.base ? 'Saved' : '';
     var last = w.step === 5;
@@ -357,7 +366,8 @@
         : '<button type="button" class="dmh-btn dmh-primary" data-act="submit" data-test="submit" data-write>Submit for review</button>')
       : '<button type="button" class="dmh-btn dmh-primary" data-act="next" data-test="next">Next</button>';
     return '<div class="dmh-page-head"><h1>' + esc(title) + (st ? ' <span class="dmh-badge" data-test="status">' + esc(st) + '</span>' : '') + '</h1>' +
-      '<p class="dmh-muted" data-test="saved-at">' + esc(saved) + '</p></div>' +
+      '<p class="dmh-muted" data-test="saved-at">' + esc(saved) + '</p>' +
+      (w.isChange ? '<p class="dmh-note" data-test="change-note">You are changing an approved mapping. Everyone keeps seeing the approved version until a reviewer approves this change.</p>' : '') + '</div>' +
       '<div class="dmh-split"><aside class="dmh-side"><ol class="dmh-steps" data-test="steps">' + steps + '</ol></aside>' +
       '<section class="dmh-detail"><form class="dmh-card dmh-form dmh-wizard" data-test="wizard" data-step="' + w.step + '" novalidate>' +
       '<p class="dmh-form-sum" data-test="form-summary" hidden></p>' + body +
@@ -429,6 +439,12 @@
     if (workflow === 'review') {
       rec.submittedBy = state.user;
       rec.submittedAt = new Date().toISOString();
+    }
+    if (model.isLive(w.base)) {
+      // The live version stays as it is; the change waits beside it.
+      rec.editedBy = state.user;
+      rec.editedAt = new Date().toISOString();
+      rec = model.withPending(w.base, rec);
     }
     var clash = false;
     function resolver(conflicts) {
@@ -616,7 +632,7 @@
           main.innerHTML = '<div class="dmh-placeholder" data-test="not-found"><h2>Mapping ' + esc(route.id) + ' not found</h2></div>';
           return;
         }
-        if (rec && model.EDITABLE.indexOf(rec.workflow || 'draft') === -1) {
+        if (rec && !model.canEdit(rec)) {
           state.wiz = null;
           main.innerHTML = readOnlyView(rec);
           return;

@@ -15,6 +15,7 @@
  *   dmh-screen-mywork.js
  *   dmh-screen-search.js
  *   dmh-screen-mapping.js
+ *   dmh-screen-review.js
  *   dmh-app.js
  */
 
@@ -724,6 +725,174 @@
 
   /** Workflows the wizard may edit; a mapping in review or approved is changed another way (FR-27, FR-11). */
   model.EDITABLE = ['requested', 'draft', 'returned'];
+
+  /* ------------------------------------------------------------------ */
+  /* Changes to approved mappings and review (FR-26, FR-27; US-15, US-16) */
+  /* ------------------------------------------------------------------ */
+
+  /** What a mapping says, as opposed to where it is in review. A pending change holds these. */
+  model.CONTENT_KEYS = ['field', 'domain', 'description', 'owner', 'tags', 'cr', 'targetRelease', 'requestedOnly',
+    'app', 'dwh', 'ext', 'notExtracted', 'appFields', 'portalFields'];
+  /** Where a change is in review. On a new mapping these sit on the record; on a change, inside `pending`. */
+  model.FLOW_KEYS = ['workflow', 'reviewers', 'submittedBy', 'submittedAt', 'reviewComment', 'editedBy', 'editedAt'];
+
+  function pick(o, keys) {
+    var r = {};
+    keys.forEach(function (k) { if (o[k] !== undefined) { r[k] = clone(o[k]); } });
+    return r;
+  }
+
+  /**
+   * The version being worked on: for an approved mapping with a pending change,
+   * the live record with the change laid over it; otherwise the record itself.
+   * `isChange` says which (decided 9 Dec 2026: the live version stays shown
+   * everywhere until the change is approved).
+   */
+  model.proposed = function (m) {
+    if (!m || !m.pending) { return m; }
+    var p = clone(m);
+    delete p.pending;
+    model.FLOW_KEYS.forEach(function (k) { delete p[k]; });
+    Object.keys(m.pending).forEach(function (k) { p[k] = clone(m.pending[k]); });
+    if (!p.workflow) { p.workflow = 'draft'; }
+    p.isChange = true;
+    return p;
+  };
+
+  /** Is this an approved mapping (live), whatever its pending change? */
+  model.isLive = function (m) { return !!m && m.workflow === 'approved'; };
+
+  /** Can the wizard open it for editing? An approved mapping can, unless its change is in review. */
+  model.canEdit = function (m) {
+    if (!m) { return true; }
+    if (model.isLive(m)) { return !m.pending || model.EDITABLE.indexOf(m.pending.workflow || 'draft') !== -1; }
+    return model.EDITABLE.indexOf(m.workflow || 'draft') !== -1;
+  };
+
+  /**
+   * The record to save from the wizard's record `rec`. For a live mapping the
+   * live fields stay as they are and `rec` goes into `pending`.
+   */
+  model.withPending = function (live, rec) {
+    var r = clone(live);
+    r.pending = pick(rec, model.CONTENT_KEYS.concat(model.FLOW_KEYS));
+    if (r.pending.workflow === 'requested') { r.pending.workflow = 'draft'; }
+    return r;
+  };
+
+  /** Drop the pending change (Discard change). */
+  model.withoutPending = function (live) {
+    var r = clone(live);
+    delete r.pending;
+    return r;
+  };
+
+  /** Set where the work is in review, on the record or on its pending change. */
+  model.setFlow = function (m, values) {
+    var r = clone(m);
+    var target = r.pending ? r.pending : r;
+    Object.keys(values).forEach(function (k) {
+      if (values[k] === undefined) { delete target[k]; } else { target[k] = values[k]; }
+    });
+    return r;
+  };
+
+  /** Withdraw from review: a draft again (US-16 AC-3). */
+  model.withdraw = function (m) { return model.setFlow(m, { workflow: 'draft' }); };
+
+  /** Who may decide on it: the reviewers it was sent to, the domain's reviewers and owner, and the governance team. */
+  model.isReviewerOf = function (configDoc, m, user) {
+    var w = model.proposed(m);
+    var d = model.get(configDoc, 'domains', w.domain);
+    var names = [].concat(w.reviewers || [], (d && d.reviewers) || [], d && d.owner ? [d.owner] : [], model.settings(configDoc).governance || []);
+    return hasName(names, user);
+  };
+
+  /** Four eyes (US-15 AC-5): { ok, why }. */
+  model.canDecide = function (configDoc, m, user) {
+    var w = model.proposed(m);
+    if (w.workflow !== 'review') { return { ok: false, why: 'It is not waiting for review' }; }
+    if (lower(w.submittedBy) === lower(user)) { return { ok: false, why: 'You submitted it, so another reviewer has to approve it' }; }
+    if (!model.isReviewerOf(configDoc, m, user)) { return { ok: false, why: 'Only the reviewers of this domain can decide on it' }; }
+    return { ok: true, why: '' };
+  };
+
+  /**
+   * Review queue (US-15 AC-1): mappings and changes waiting for review that
+   * this user reviews or submitted, oldest first.
+   */
+  model.reviewQueue = function (mapDoc, configDoc, user) {
+    return model.list(mapDoc, 'mappings').filter(function (m) {
+      var w = model.proposed(m);
+      return w.workflow === 'review' && (model.isReviewerOf(configDoc, m, user) || lower(w.submittedBy) === lower(user));
+    }).sort(function (a, b) {
+      var x = String(model.proposed(a).submittedAt || ''), y = String(model.proposed(b).submittedAt || '');
+      return x < y ? -1 : x > y ? 1 : 0;
+    });
+  };
+
+  /** Approve & publish (US-15 AC-3): the change becomes the live version, one version up, with the approver. */
+  model.approve = function (m, user, now) {
+    var w = model.proposed(m);
+    var r = clone(m);
+    delete r.pending;
+    model.CONTENT_KEYS.forEach(function (k) { if (w[k] !== undefined) { r[k] = clone(w[k]); } else { delete r[k]; } });
+    r.workflow = 'approved';
+    r.reviewers = clone(w.reviewers || []);
+    r.submittedBy = w.submittedBy;
+    r.submittedAt = w.submittedAt;
+    delete r.reviewComment;
+    r.version = (m.version || 0) + 1;
+    r.approvedBy = user;
+    r.approvedAt = now;
+    r.history = (m.history || []).concat([{ version: r.version, approvedBy: user, approvedAt: now, submittedBy: w.submittedBy || '' }]);
+    return r;
+  };
+
+  /** Return with comment (US-15 AC-4). The comment is required. */
+  model.returnWith = function (m, user, text, now) {
+    var t = String(text || '').trim();
+    if (!t) { return null; }
+    return model.setFlow(m, { workflow: 'returned', reviewComment: { by: user, at: now, text: t } });
+  };
+
+  function fieldName(master, fid) {
+    var f = model.get(master, 'screenFields', fid);
+    var s = f ? model.get(master, 'screens', f.screen) : null;
+    return f ? (s ? s.name + ' › ' : '') + (f.label || fid) : fid;
+  }
+
+  /**
+   * Current against Proposed (US-15 AC-2): one row per part of the mapping,
+   * as text. `live` is null for a new mapping.
+   */
+  model.diff = function (live, proposed, master, configDoc) {
+    function refs(list, extra) {
+      return (list || []).filter(filled).map(function (r) {
+        var x = model.refName(master, r.table, r.column) || (r.table + '.' + r.column);
+        var more = extra ? extra(r) : '';
+        return x + (more ? ' (' + more + ')' : '');
+      }).join('; ');
+    }
+    function dom(id) { var d = model.get(configDoc, 'domains', id); return d ? d.name : (id || ''); }
+    var parts = [
+      ['Business field', function (m) { return m.field || ''; }],
+      ['Domain', function (m) { return dom(m.domain); }],
+      ['Description', function (m) { return m.description || ''; }],
+      ['Business owner', function (m) { return m.owner || ''; }],
+      ['Application DB sources', function (m) { return refs(m.app, function (r) { return [r.usedAs, r.condition].filter(Boolean).join(', '); }); }],
+      ['DWH DB target', function (m) { return refs(m.dwh, function (r) { return [r.transform, r.rule].filter(Boolean).join(': '); }); }],
+      ['Extraction', function (m) { return m.notExtracted ? 'Not extracted yet' : refs(m.ext, function (r) { return r.rule; }); }],
+      ['Source application screens', function (m) { return (m.appFields || []).map(function (f) { return fieldName(master, f); }).join('; '); }],
+      ['Portal screens', function (m) { return (m.portalFields || []).map(function (f) { return fieldName(master, f); }).join('; '); }],
+      ['CR / target release', function (m) { return [m.cr, m.targetRelease].filter(Boolean).join(' · '); }]
+    ];
+    return parts.map(function (p) {
+      var cur = live ? p[1](live) : '';
+      var pro = p[1](proposed);
+      return { label: p[0], current: cur, proposed: pro, changed: live ? cur !== pro : !!pro };
+    });
+  };
 
   /** Uses a retired table or column? */
   function usesRetired(master, m) {
@@ -2429,12 +2598,21 @@
 
   function start(route) {
     var rec = route.id === 'new' ? null : model.get(mappings(), 'mappings', route.id);
-    var m = rec ? model.toWorking(rec, master(), config()) : model.newMapping();
+    var live = model.isLive(rec);
+    var m = rec ? model.toWorking(model.proposed(rec), master(), config()) : model.newMapping();
+    if (live && !rec.pending) {
+      // A new change to an approved mapping starts from the live version, as a draft (decided 9 Dec 2026).
+      m.workflow = 'draft';
+      m.reviewers = [];
+      ['reviewComment', 'submittedBy', 'submittedAt', 'approvedBy', 'approvedAt'].forEach(function (k) { delete m[k]; });
+    }
+    delete m.isChange;
     state.wiz = {
-      routeId: route.id, id: rec ? rec.id : null, base: rec, m: m,
+      routeId: route.id, id: rec ? rec.id : null, base: rec, m: m, isChange: live,
       step: 1, reached: rec ? 5 : 1, dirty: false, savedAt: null, marking: null
     };
     if (rec && m.workflow === 'returned') { state.wiz.step = 5; }
+    if (state.openStep && state.openStep.id === route.id) { state.wiz.step = state.openStep.step; state.openStep = null; }
   }
 
   /** Set a value by its form name, e.g. "app.1.joinsTo.table". */
@@ -2651,7 +2829,7 @@
   }
 
   function reviewerChoice(m) {
-    var submitter = (wiz().base && wiz().base.createdBy) || state.user;
+    var submitter = (!wiz().isChange && wiz().base && wiz().base.createdBy) || state.user;
     var d = model.get(config(), 'domains', m.domain);
     var names = ((d && d.reviewers) || []).filter(function (n) { return n.toLowerCase() !== String(submitter).toLowerCase(); });
     var gov = model.settings(config()).governance;
@@ -2666,7 +2844,7 @@
   /** Default reviewer: the domain owner, else the first domain reviewer, else governance (US-04). */
   function defaultReviewers(m) {
     if ((m.reviewers || []).length) { return; }
-    var submitter = (wiz().base && wiz().base.createdBy) || state.user;
+    var submitter = (!wiz().isChange && wiz().base && wiz().base.createdBy) || state.user;
     var r = model.reviewersFor(config(), m.domain, submitter);
     var d = model.get(config(), 'domains', m.domain);
     if (r.via === 'domain') { m.reviewers = [d && r.reviewers.indexOf(d.owner) !== -1 ? d.owner : r.reviewers[0]]; }
@@ -2725,12 +2903,12 @@
 
   function readOnlyView(rec) {
     var st = model.status(rec, master());
-    var why = rec.workflow === 'review'
-      ? 'It is waiting for review' + ((rec.reviewers || []).length ? ' by ' + rec.reviewers.join(', ') : '') + '. Withdraw it from My work to change it.'
-      : 'Changing an approved mapping comes with the mapping page in a later increment.';
+    var p = model.proposed(rec);
+    var why = (p.isChange ? 'A change to this mapping is waiting for review' : 'It is waiting for review') +
+      ((p.reviewers || []).length ? ' by ' + p.reviewers.join(', ') : '') + '. Withdraw it from My work to change it.';
     return '<div class="dmh-page-head"><h1>' + esc(rec.id) + ' · ' + esc(rec.field) + ' <span class="dmh-badge" data-test="status">' + esc(st) + '</span></h1></div>' +
       '<div class="dmh-card" data-test="read-only-mapping"><p class="dmh-note">' + esc(why) +
-      ' <a class="dmh-link" href="' + ui.href('mapping', rec.id) + '" data-test="open-mapping">Open the mapping page</a></p>' + summary(model.toWorking(rec, master(), config())) + '</div>';
+      ' <a class="dmh-link" href="' + ui.href('mapping', rec.id) + '" data-test="open-mapping">Open the mapping page</a></p>' + summary(model.toWorking(p, master(), config())) + '</div>';
   }
 
   function page(m) {
@@ -2743,7 +2921,7 @@
         '<span class="dmh-step-n">' + n + '</span> ' + esc(label) + optional + '</button></li>';
     }).join('');
     var body = [step1, step2, step3, step4, step5][w.step - 1](m);
-    var title = w.id ? 'Edit ' + w.id + (w.base && w.base.field ? ' · ' + w.base.field : '') : 'New mapping';
+    var title = w.isChange ? 'Change ' + w.id + (w.base && w.base.field ? ' · ' + w.base.field : '') : w.id ? 'Edit ' + w.id + (w.base && w.base.field ? ' · ' + w.base.field : '') : 'New mapping';
     var st = w.base ? model.status(w.base, master()) : '';
     var saved = w.dirty ? 'Unsaved changes' : w.savedAt ? 'Draft saved at ' + w.savedAt : w.base ? 'Saved' : '';
     var last = w.step === 5;
@@ -2752,7 +2930,8 @@
         : '<button type="button" class="dmh-btn dmh-primary" data-act="submit" data-test="submit" data-write>Submit for review</button>')
       : '<button type="button" class="dmh-btn dmh-primary" data-act="next" data-test="next">Next</button>';
     return '<div class="dmh-page-head"><h1>' + esc(title) + (st ? ' <span class="dmh-badge" data-test="status">' + esc(st) + '</span>' : '') + '</h1>' +
-      '<p class="dmh-muted" data-test="saved-at">' + esc(saved) + '</p></div>' +
+      '<p class="dmh-muted" data-test="saved-at">' + esc(saved) + '</p>' +
+      (w.isChange ? '<p class="dmh-note" data-test="change-note">You are changing an approved mapping. Everyone keeps seeing the approved version until a reviewer approves this change.</p>' : '') + '</div>' +
       '<div class="dmh-split"><aside class="dmh-side"><ol class="dmh-steps" data-test="steps">' + steps + '</ol></aside>' +
       '<section class="dmh-detail"><form class="dmh-card dmh-form dmh-wizard" data-test="wizard" data-step="' + w.step + '" novalidate>' +
       '<p class="dmh-form-sum" data-test="form-summary" hidden></p>' + body +
@@ -2824,6 +3003,12 @@
     if (workflow === 'review') {
       rec.submittedBy = state.user;
       rec.submittedAt = new Date().toISOString();
+    }
+    if (model.isLive(w.base)) {
+      // The live version stays as it is; the change waits beside it.
+      rec.editedBy = state.user;
+      rec.editedAt = new Date().toISOString();
+      rec = model.withPending(w.base, rec);
     }
     var clash = false;
     function resolver(conflicts) {
@@ -3011,7 +3196,7 @@
           main.innerHTML = '<div class="dmh-placeholder" data-test="not-found"><h2>Mapping ' + esc(route.id) + ' not found</h2></div>';
           return;
         }
-        if (rec && model.EDITABLE.indexOf(rec.workflow || 'draft') === -1) {
+        if (rec && !model.canEdit(rec)) {
           state.wiz = null;
           main.innerHTML = readOnlyView(rec);
           return;
@@ -3127,12 +3312,15 @@
   function mappings() { return state.files.mappings.doc; }
   function master() { return state.files.master.doc; }
   function same(a, b) { return String(a || '').toLowerCase() === String(b || '').toLowerCase(); }
-  function mine(m) { return same(m.createdBy, state.user) || same(m.submittedBy, state.user); }
+  function mine(w) { return same(w.isChange ? w.editedBy : w.createdBy, state.user) || same(w.submittedBy, state.user); }
+  /** The version being worked on: a pending change to an approved mapping, or the mapping itself. */
+  function work(m) { return model.proposed(m); }
+  function flow(m) { var w = work(m); return w.isChange || m.workflow !== 'approved' ? w.workflow || 'draft' : null; }
 
   var TABS = [
-    { id: 'drafts', label: 'Drafts', pick: function (m) { return (m.workflow === 'draft' || m.workflow === 'requested' || !m.workflow) && mine(m); } },
-    { id: 'returned', label: 'Returned to me', pick: function (m) { return m.workflow === 'returned' && mine(m); } },
-    { id: 'waiting', label: 'Waiting for review', pick: function (m) { return m.workflow === 'review' && same(m.submittedBy, state.user); } },
+    { id: 'drafts', label: 'Drafts', pick: function (m) { return (flow(m) === 'draft' || flow(m) === 'requested') && mine(work(m)); } },
+    { id: 'returned', label: 'Returned to me', pick: function (m) { return flow(m) === 'returned' && mine(work(m)); } },
+    { id: 'waiting', label: 'Waiting for review', pick: function (m) { return flow(m) === 'review' && same(work(m).submittedBy, state.user); } },
     { id: 'approved', label: 'Recently approved', pick: function (m) {
       return m.workflow === 'approved' && same(m.submittedBy, state.user) &&
         (!m.approvedAt || Date.now() - new Date(m.approvedAt).getTime() < 30 * 864e5);
@@ -3146,25 +3334,29 @@
   }
 
   function rowHtml(tab, m) {
-    var st = model.status(m, master());
+    var w = work(m);
+    var st = tab.id === 'approved' ? model.status(m, master()) : model.status(w, master());
     var extra = '';
-    if (tab.id === 'returned' && m.reviewComment) {
-      extra = '<div class="dmh-note dmh-note-bad">' + esc(m.reviewComment.by || 'Reviewer') + ': ' + esc(m.reviewComment.text) + '</div>';
+    if (tab.id === 'returned' && w.reviewComment) {
+      extra = '<div class="dmh-note dmh-note-bad" data-test="work-comment">' + esc(w.reviewComment.by || 'Reviewer') + ': ' + esc(w.reviewComment.text) + '</div>';
     }
     if (tab.id === 'waiting') {
-      extra = '<div class="dmh-muted">With ' + esc((m.reviewers || []).join(', ') || 'no reviewer') + ' since ' + esc(ui.when(m.submittedAt)) + '</div>';
+      extra = '<div class="dmh-muted" data-test="with">With ' + esc((w.reviewers || []).join(', ') || 'no reviewer') + ' since ' + esc(ui.when(w.submittedAt)) + '</div>';
     }
     var acts = '';
     if (tab.id === 'drafts') {
-      acts = '<a class="dmh-btn" href="' + ui.href('edit', m.id) + '" data-test="continue">Continue editing</a>' +
-        (same(m.createdBy, state.user) ? '<button type="button" class="dmh-link dmh-link-bad" data-act="delete" data-write>Delete</button>' : '');
+      var del = w.isChange
+        ? (same(w.editedBy, state.user) ? '<button type="button" class="dmh-link dmh-link-bad" data-act="discard" data-write>Discard change</button>' : '')
+        : (same(m.createdBy, state.user) ? '<button type="button" class="dmh-link dmh-link-bad" data-act="delete" data-write>Delete</button>' : '');
+      acts = '<a class="dmh-btn" href="' + ui.href('edit', m.id) + '" data-test="continue">Continue editing</a>' + del;
     }
     if (tab.id === 'returned') { acts = '<a class="dmh-btn dmh-primary" href="' + ui.href('edit', m.id) + '" data-test="fix">Fix &amp; resubmit</a>'; }
     if (tab.id === 'waiting') { acts = '<button type="button" class="dmh-btn" data-act="withdraw" data-write>Withdraw</button>'; }
     if (tab.id === 'approved') { acts = '<a class="dmh-link" href="' + ui.href('mapping', m.id) + '">View</a>'; }
-    return '<li class="dmh-work" data-map="' + esc(m.id) + '" data-test="work-item"><div><span class="dmh-mono">' + esc(m.id) + '</span> <a class="dmh-strong" href="' + ui.href('mapping', m.id) + '">' + esc(m.field) + '</a> ' +
+    return '<li class="dmh-work" data-map="' + esc(m.id) + '" data-test="work-item"><div><span class="dmh-mono">' + esc(m.id) + '</span> <a class="dmh-strong" href="' + ui.href('mapping', m.id) + '">' + esc(w.field) + '</a> ' +
       '<span class="dmh-badge" data-test="work-status">' + esc(st) + '</span>' +
-      '<div class="dmh-muted">Saved ' + esc(ui.when(m.updatedAt)) + '</div>' + extra + '</div><div class="dmh-actions">' + acts + '</div></li>';
+      (w.isChange && tab.id !== 'approved' ? ' <span class="dmh-badge" data-test="change-tag">Change to approved</span>' : '') +
+      '<div class="dmh-muted">Saved ' + esc(ui.when(w.editedAt || m.updatedAt)) + '</div>' + extra + '</div><div class="dmh-actions">' + acts + '</div></li>';
   }
 
   screens.mywork = {
@@ -3193,10 +3385,13 @@
             if (ok) { ui.save('mappings', [ui.del('mappings', m)], 'Draft ' + m.id + ' deleted'); }
           });
         }
+        if (b.getAttribute('data-act') === 'discard') {
+          ui.confirm('Discard your change to ' + m.id + '?', '<p>The approved version of "' + esc(m.field) + '" stays as it is.</p>', 'Discard change', 'Keep it', true).then(function (ok) {
+            if (ok) { ui.save('mappings', [ui.put('mappings', model.withoutPending(m), m)], 'Change to ' + m.id + ' discarded'); }
+          });
+        }
         if (b.getAttribute('data-act') === 'withdraw') {
-          var n = model.clone(m);
-          n.workflow = 'draft';
-          ui.save('mappings', [ui.put('mappings', n, m)], m.id + ' withdrawn; it is a draft again');
+          ui.save('mappings', [ui.put('mappings', model.withdraw(m), m)], m.id + ' withdrawn; it is a draft again');
         }
       };
     }
@@ -3470,14 +3665,28 @@
       var lin = model.lineage(m, master(), config());
       var status = model.status(m, master());
       var dom = model.get(config(), 'domains', m.domain);
-      var editable = model.EDITABLE.indexOf(m.workflow || 'draft') !== -1;
+      var editable = model.canEdit(m);
+      var p = model.proposed(m);
       var editBtn = editable
-        ? '<a class="dmh-btn" href="' + ui.href('edit', m.id) + '" data-test="edit" data-write>Edit mapping</a>'
-        : '<button type="button" class="dmh-btn" disabled data-test="edit" title="' + (m.workflow === 'review'
-          ? 'Waiting for review: withdraw it from My work to change it' : 'Changing an approved mapping comes with approvals in a later increment') + '">Edit mapping</button>';
-      var bar = editable && m.workflow !== 'requested'
-        ? '<div class="dmh-note" data-test="status-bar">' + (m.workflow === 'returned' ? 'Returned to ' + esc(m.submittedBy || 'the submitter') + ' for changes. ' : 'This is a draft. ') +
-          '<a class="dmh-btn dmh-primary" href="' + ui.href('edit', m.id) + '" data-write>Continue and submit for review</a></div>' : '';
+        ? '<a class="dmh-btn" href="' + ui.href('edit', m.id) + '" data-test="edit" data-write>' + (model.isLive(m) && !m.pending ? 'Change mapping' : 'Edit mapping') + '</a>'
+        : '<button type="button" class="dmh-btn" disabled data-test="edit" title="' + (p.isChange ? 'A change is waiting for review' : 'Waiting for review') +
+          ': withdraw it from My work to change it">Edit mapping</button>';
+      var decide = model.canDecide(config(), m, state.user).ok
+        ? ' <a class="dmh-btn dmh-primary" href="' + ui.href('review', m.id) + '" data-test="open-review">Review it</a>' : '';
+      var bar = '';
+      if (p.isChange) {
+        var words = { draft: 'is a draft', requested: 'is a draft', review: 'is waiting for review', returned: 'was returned for changes' }[p.workflow] || 'is open';
+        bar = '<div class="dmh-note" data-test="status-bar" data-kind="change">A change to this mapping ' + words +
+          (p.editedBy ? ' (' + esc(p.editedBy) + ')' : '') + '. This page shows the approved version until the change is approved. ' +
+          (editable ? '<a class="dmh-btn" href="' + ui.href('edit', m.id) + '" data-write data-test="continue-change">Continue the change</a>' : '') + decide + '</div>';
+      } else if (!model.isLive(m) && editable && m.workflow !== 'requested') {
+        bar = '<div class="dmh-note" data-test="status-bar">' + (m.workflow === 'returned' ? 'Returned to ' + esc(m.submittedBy || 'the submitter') + ' for changes. ' : 'This is a draft. ') +
+          '<button type="button" class="dmh-btn dmh-primary" data-act="submit-step" data-write data-test="bar-submit">Submit for review</button> ' +
+          '<a class="dmh-btn" href="' + ui.href('edit', m.id) + '" data-write data-test="bar-edit">Edit</a></div>';
+      } else if (m.workflow === 'review') {
+        bar = '<div class="dmh-note" data-test="status-bar">Waiting for review by ' + esc((m.reviewers || []).join(', ') || 'a reviewer') +
+          (m.submittedAt ? ' since ' + esc(ui.when(m.submittedAt)) : '') + '.' + decide + '</div>';
+      }
       var cols = COLUMNS.map(function (c) {
         var list = lin[c.key];
         var empty = c.key === 'ext' && m.notExtracted ? 'Not extracted yet (gap)' : 'Nothing recorded';
@@ -3510,6 +3719,133 @@
         var it = e.target.closest('[data-item]');
         if (it) { state.mapSel.key = it.getAttribute('data-item'); DMH.app.render(); return; }
         if (e.target.closest('[data-act=copy]')) { copyLink(); }
+        if (e.target.closest('[data-act=submit-step]')) {
+          // Submitting goes through the wizard's last step, where the checks and the reviewer are shown (US-16 AC-4).
+          state.wiz = null;
+          state.openStep = { id: m.id, step: 5 };
+          ui.go('edit', m.id);
+        }
+      };
+    }
+  };
+}(window.DMH = window.DMH || {}));
+
+/* ==================== dmh-screen-review.js ==================== */
+
+/*
+ * dmh-screen-review.js — Data Mapping Hub · Review queue (FR-26, FR-27; US-15)
+ *
+ * New mappings and changes to approved mappings that wait for review, oldest
+ * first. For the selected item: what kind it is, who sent it and when, the
+ * automatic checks, Current against Proposed for each part of the mapping,
+ * and Approve & publish or Return with comment. Whoever submitted an item
+ * cannot approve it (four eyes); they see Withdraw instead.
+ *
+ * Address: #dmh:review, #dmh:review/<mapping id>.
+ */
+(function (DMH) {
+  'use strict';
+
+  var model = DMH.model;
+  var ui = DMH.ui;
+  var state = DMH.state;
+  var esc = ui.esc;
+  var screens = DMH.screens = DMH.screens || {};
+
+  function master() { return state.files.master.doc; }
+  function config() { return state.files.config.doc; }
+  function mappings() { return state.files.mappings.doc; }
+  function ctx() { return { master: master(), mappings: mappings(), config: config() }; }
+
+  function queue() { return model.reviewQueue(mappings(), config(), state.user); }
+
+  function itemHtml(m, on) {
+    var p = model.proposed(m);
+    var dom = model.get(config(), 'domains', p.domain);
+    return '<li><a class="dmh-qitem' + (on ? ' dmh-qitem-on' : '') + '" href="' + ui.href('review', m.id) + '" data-test="queue-item" data-map="' + esc(m.id) + '">' +
+      '<span class="dmh-mono">' + esc(m.id) + '</span> <b>' + esc(p.field) + '</b> ' +
+      '<span class="dmh-badge" data-test="kind">' + (p.isChange ? 'Change' : 'New') + '</span>' +
+      '<span class="dmh-muted">' + esc(dom ? dom.name : '') + ' · ' + esc(p.submittedBy || '') + ' · ' + esc(ui.when(p.submittedAt)) + '</span></a></li>';
+  }
+
+  function cell(t) { return t ? esc(t) : '<span class="dmh-muted">—</span>'; }
+
+  function detailHtml(m) {
+    var p = model.proposed(m);
+    var live = p.isChange ? m : null;
+    var rec = p;
+    var checks = model.reviewChecks(rec, ctx()).map(function (c) {
+      return '<li class="dmh-check-' + c.level + '" data-check="' + esc(c.check) + '" data-level="' + c.level + '">' +
+        (c.level === 'ok' ? '✓' : c.level === 'warn' ? '!' : '✕') + ' ' + esc(c.text) + '</li>';
+    }).join('');
+    var rows = model.diff(live, rec, master(), config()).filter(function (r) { return r.current || r.proposed; }).map(function (r) {
+      return '<tr class="' + (r.changed ? 'dmh-changed' : '') + '" data-row="' + esc(r.label) + '"' + (r.changed ? ' data-changed' : '') + '><th>' + esc(r.label) + '</th>' +
+        (live ? '<td data-test="current">' + cell(r.current) + '</td>' : '') + '<td data-test="proposed">' + cell(r.proposed) + '</td></tr>';
+    }).join('');
+    var can = model.canDecide(config(), m, state.user);
+    var mineToo = String(p.submittedBy || '').toLowerCase() === String(state.user || '').toLowerCase();
+    var actions = can.ok
+      ? '<div class="dmh-form">' + ui.row('Comment', 'comment', '<textarea name="comment" rows="3" data-test="comment"></textarea>', 'Required when you return it. Shown first to the submitter.') + '</div>' +
+        '<div class="dmh-form-actions"><button type="button" class="dmh-btn" data-act="return" data-test="return" data-write>Return with comment</button>' +
+        '<button type="button" class="dmh-btn dmh-primary" data-act="approve" data-test="approve" data-write>Approve &amp; publish</button></div>'
+      : '<p class="dmh-note" data-test="four-eyes">' + esc(can.why) + '.</p>' +
+        (mineToo ? '<div class="dmh-form-actions"><button type="button" class="dmh-btn" data-act="withdraw" data-test="withdraw" data-write>Withdraw</button></div>' : '');
+    return '<div class="dmh-card" data-test="review-item" data-map="' + esc(m.id) + '">' +
+      '<div class="dmh-eyebrow">' + (p.isChange ? 'Change to approved mapping' : 'New mapping') + ' · <span class="dmh-mono">' + esc(m.id) + '</span></div>' +
+      '<h2>' + esc(p.field) + '</h2>' +
+      '<p class="dmh-muted" data-test="sent">Sent by ' + esc(p.submittedBy || 'unknown') + ' ' + esc(ui.when(p.submittedAt)) +
+      ' to ' + esc((p.reviewers || []).join(', ') || 'the reviewers') + '.' +
+      (p.isChange ? ' Live version ' + esc(String(m.version || 1)) + ', approved by ' + esc(m.approvedBy || 'not recorded') + '.' : '') +
+      ' <a class="dmh-link" href="' + ui.href('mapping', m.id) + '">Open the mapping page</a></p>' +
+      '<h3>Automatic checks</h3><ul class="dmh-checks" data-test="checks">' + checks + '</ul>' +
+      '<h3>' + (live ? 'Current and proposed' : 'Proposed') + '</h3>' +
+      '<table class="dmh-table dmh-diff" data-test="diff"><thead><tr><th></th>' + (live ? '<th>Current</th>' : '') + '<th>Proposed</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      actions + '</div>';
+  }
+
+  function decide(m, act) {
+    var now = new Date().toISOString();
+    if (act === 'approve') {
+      var rec = model.approve(m, state.user, now);
+      var st = model.status(rec, master());
+      return ui.save('mappings', [ui.put('mappings', rec, m)], m.id + ' approved and published · ' + (st === 'Complete' ? 'Complete' : 'Has gaps'));
+    }
+    if (act === 'return') {
+      var box = state.root.querySelector('[data-test=comment]');
+      var err = state.root.querySelector('[data-err=comment]');
+      var r = model.returnWith(m, state.user, box ? box.value : '', now);
+      if (!r) {
+        if (err) { err.textContent = 'Write what has to change before you return it'; }
+        if (box) { box.focus(); }
+        return Promise.resolve(false);
+      }
+      return ui.save('mappings', [ui.put('mappings', r, m)], m.id + ' returned to ' + (model.proposed(m).submittedBy || 'the submitter'));
+    }
+    if (act === 'withdraw') {
+      return ui.save('mappings', [ui.put('mappings', model.withdraw(m), m)], m.id + ' withdrawn; it is a draft again');
+    }
+    return Promise.resolve(false);
+  }
+
+  screens.review = {
+    /** Top-bar count: items this user can decide on (US-15 AC-1). */
+    count: function () {
+      return queue().filter(function (m) { return model.canDecide(config(), m, state.user).ok; }).length;
+    },
+    render: function (main, route) {
+      var list = queue();
+      var sel = list.filter(function (m) { return m.id === route.id; })[0] || list[0] || null;
+      main.innerHTML = '<div class="dmh-page-head"><h1>Review queue</h1><p>New mappings and changes waiting for your decision, oldest first.</p></div>' +
+        (list.length
+          ? '<div class="dmh-split"><aside class="dmh-side"><ul class="dmh-list dmh-queue" data-test="queue">' +
+            list.map(function (m) { return itemHtml(m, sel && m.id === sel.id); }).join('') + '</ul></aside>' +
+            '<section class="dmh-detail">' + detailHtml(sel) + '</section></div>'
+          : '<div class="dmh-placeholder" data-test="queue-empty"><h2>Nothing is waiting for your review</h2>' +
+            '<p><a class="dmh-link" href="' + ui.href('search') + '">Search mappings</a></p></div>');
+      main.onclick = function (e) {
+        var b = e.target.closest('[data-act]');
+        if (!b || b.disabled || !sel) { return; }
+        decide(sel, b.getAttribute('data-act'));
       };
     }
   };

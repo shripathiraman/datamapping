@@ -262,3 +262,14 @@
 #dmh-root .dmh-litem.dmh-l-dwh { border-left-color: var(--dmh-l-dwh); }
 #dmh-root .dmh-litem.dmh-l-ext { border-left-color: var(--dmh-l-ext); }
 #dmh-root .dmh-litem.dmh-l-portal { border-left-color: var(--dmh-l-portal); }
+
+/* Review queue (FR-26, FR-27; US-15) */
+#dmh-root .dmh-queue { list-style: none; margin: 0; padding: 0; }
+#dmh-root .dmh-qitem { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline; padding: 8px 10px; border-radius: 6px; color: var(--dmh-text); text-decoration: none; border: 1px solid transparent; }
+#dmh-root .dmh-qitem .dmh-muted { flex-basis: 100%; font-size: 12px; }
+#dmh-root .dmh-qitem:hover { background: #f4f6fa; }
+#dmh-root .dmh-qitem-on { border-color: var(--dmh-primary); background: #f2f6ff; }
+#dmh-root .dmh-diff th:first-child { width: 22%; }
+#dmh-root .dmh-diff td { width: 39%; }
+#dmh-root .dmh-diff tr.dmh-changed td[data-test=proposed] { background: var(--dmh-warn-bg); font-weight: 600; }
+#dmh-root .dmh-diff tr.dmh-changed td[data-test=current] { color: var(--dmh-muted); text-decoration: line-through; }

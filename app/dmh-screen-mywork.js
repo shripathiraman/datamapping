@@ -19,12 +19,15 @@
   function mappings() { return state.files.mappings.doc; }
   function master() { return state.files.master.doc; }
   function same(a, b) { return String(a || '').toLowerCase() === String(b || '').toLowerCase(); }
-  function mine(m) { return same(m.createdBy, state.user) || same(m.submittedBy, state.user); }
+  function mine(w) { return same(w.isChange ? w.editedBy : w.createdBy, state.user) || same(w.submittedBy, state.user); }
+  /** The version being worked on: a pending change to an approved mapping, or the mapping itself. */
+  function work(m) { return model.proposed(m); }
+  function flow(m) { var w = work(m); return w.isChange || m.workflow !== 'approved' ? w.workflow || 'draft' : null; }
 
   var TABS = [
-    { id: 'drafts', label: 'Drafts', pick: function (m) { return (m.workflow === 'draft' || m.workflow === 'requested' || !m.workflow) && mine(m); } },
-    { id: 'returned', label: 'Returned to me', pick: function (m) { return m.workflow === 'returned' && mine(m); } },
-    { id: 'waiting', label: 'Waiting for review', pick: function (m) { return m.workflow === 'review' && same(m.submittedBy, state.user); } },
+    { id: 'drafts', label: 'Drafts', pick: function (m) { return (flow(m) === 'draft' || flow(m) === 'requested') && mine(work(m)); } },
+    { id: 'returned', label: 'Returned to me', pick: function (m) { return flow(m) === 'returned' && mine(work(m)); } },
+    { id: 'waiting', label: 'Waiting for review', pick: function (m) { return flow(m) === 'review' && same(work(m).submittedBy, state.user); } },
     { id: 'approved', label: 'Recently approved', pick: function (m) {
       return m.workflow === 'approved' && same(m.submittedBy, state.user) &&
         (!m.approvedAt || Date.now() - new Date(m.approvedAt).getTime() < 30 * 864e5);
@@ -38,25 +41,29 @@
   }
 
   function rowHtml(tab, m) {
-    var st = model.status(m, master());
+    var w = work(m);
+    var st = tab.id === 'approved' ? model.status(m, master()) : model.status(w, master());
     var extra = '';
-    if (tab.id === 'returned' && m.reviewComment) {
-      extra = '<div class="dmh-note dmh-note-bad">' + esc(m.reviewComment.by || 'Reviewer') + ': ' + esc(m.reviewComment.text) + '</div>';
+    if (tab.id === 'returned' && w.reviewComment) {
+      extra = '<div class="dmh-note dmh-note-bad" data-test="work-comment">' + esc(w.reviewComment.by || 'Reviewer') + ': ' + esc(w.reviewComment.text) + '</div>';
     }
     if (tab.id === 'waiting') {
-      extra = '<div class="dmh-muted">With ' + esc((m.reviewers || []).join(', ') || 'no reviewer') + ' since ' + esc(ui.when(m.submittedAt)) + '</div>';
+      extra = '<div class="dmh-muted" data-test="with">With ' + esc((w.reviewers || []).join(', ') || 'no reviewer') + ' since ' + esc(ui.when(w.submittedAt)) + '</div>';
     }
     var acts = '';
     if (tab.id === 'drafts') {
-      acts = '<a class="dmh-btn" href="' + ui.href('edit', m.id) + '" data-test="continue">Continue editing</a>' +
-        (same(m.createdBy, state.user) ? '<button type="button" class="dmh-link dmh-link-bad" data-act="delete" data-write>Delete</button>' : '');
+      var del = w.isChange
+        ? (same(w.editedBy, state.user) ? '<button type="button" class="dmh-link dmh-link-bad" data-act="discard" data-write>Discard change</button>' : '')
+        : (same(m.createdBy, state.user) ? '<button type="button" class="dmh-link dmh-link-bad" data-act="delete" data-write>Delete</button>' : '');
+      acts = '<a class="dmh-btn" href="' + ui.href('edit', m.id) + '" data-test="continue">Continue editing</a>' + del;
     }
     if (tab.id === 'returned') { acts = '<a class="dmh-btn dmh-primary" href="' + ui.href('edit', m.id) + '" data-test="fix">Fix &amp; resubmit</a>'; }
     if (tab.id === 'waiting') { acts = '<button type="button" class="dmh-btn" data-act="withdraw" data-write>Withdraw</button>'; }
     if (tab.id === 'approved') { acts = '<a class="dmh-link" href="' + ui.href('mapping', m.id) + '">View</a>'; }
-    return '<li class="dmh-work" data-map="' + esc(m.id) + '" data-test="work-item"><div><span class="dmh-mono">' + esc(m.id) + '</span> <a class="dmh-strong" href="' + ui.href('mapping', m.id) + '">' + esc(m.field) + '</a> ' +
+    return '<li class="dmh-work" data-map="' + esc(m.id) + '" data-test="work-item"><div><span class="dmh-mono">' + esc(m.id) + '</span> <a class="dmh-strong" href="' + ui.href('mapping', m.id) + '">' + esc(w.field) + '</a> ' +
       '<span class="dmh-badge" data-test="work-status">' + esc(st) + '</span>' +
-      '<div class="dmh-muted">Saved ' + esc(ui.when(m.updatedAt)) + '</div>' + extra + '</div><div class="dmh-actions">' + acts + '</div></li>';
+      (w.isChange && tab.id !== 'approved' ? ' <span class="dmh-badge" data-test="change-tag">Change to approved</span>' : '') +
+      '<div class="dmh-muted">Saved ' + esc(ui.when(w.editedAt || m.updatedAt)) + '</div>' + extra + '</div><div class="dmh-actions">' + acts + '</div></li>';
   }
 
   screens.mywork = {
@@ -85,10 +92,13 @@
             if (ok) { ui.save('mappings', [ui.del('mappings', m)], 'Draft ' + m.id + ' deleted'); }
           });
         }
+        if (b.getAttribute('data-act') === 'discard') {
+          ui.confirm('Discard your change to ' + m.id + '?', '<p>The approved version of "' + esc(m.field) + '" stays as it is.</p>', 'Discard change', 'Keep it', true).then(function (ok) {
+            if (ok) { ui.save('mappings', [ui.put('mappings', model.withoutPending(m), m)], 'Change to ' + m.id + ' discarded'); }
+          });
+        }
         if (b.getAttribute('data-act') === 'withdraw') {
-          var n = model.clone(m);
-          n.workflow = 'draft';
-          ui.save('mappings', [ui.put('mappings', n, m)], m.id + ' withdrawn; it is a draft again');
+          ui.save('mappings', [ui.put('mappings', model.withdraw(m), m)], m.id + ' withdrawn; it is a draft again');
         }
       };
     }

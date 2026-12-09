@@ -179,7 +179,7 @@ def _(app):
     other = app.second(hash="#dmh:mapping/MAP-009")
     check("Unfunded commitment" in other.text("[data-test=mapping-head]"), "the link opens it directly")
     check(app.page.is_disabled("[data-test=see-impact]"), "impact analysis is a later increment")
-    check(app.page.is_disabled("[data-test=edit]"), "approved: edit waits for the approval design")
+    check(app.text("[data-test=edit]") == "Change mapping", "approved: Edit starts a change that waits for review")
 
 
 @test("US-07 AC-5 Ownership shows business owner, approver and last verified release")

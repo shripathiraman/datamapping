@@ -194,6 +194,7 @@ The [Data model](https://claude.ai/artifact/NayNNDGvv87BfRPewcUgme#artboard-Data
 
 - FR-26: The queue lists new and changed mappings and import batches waiting for the current user's domains, oldest first, with type, submitter, time and note. A reviewer sees the proposed values against the current ones, field by field, and the automatic checks. For a batch: rows in file, new mappings, updates to existing, rows left out.
 - FR-27: **Approve & publish** makes the change live (status Complete or Gap, worked out per FR-34) as a new version. **Return with comment** needs a comment and sends the item back to the submitter's My work. A user cannot approve their own submission or their own batch; for them the buttons are replaced by "another reviewer has to approve it" and **Withdraw**. A batch is approved or returned as a whole.
+- FR-27a: A change to an approved mapping is kept as a pending copy on the same record. Search, lineage and every other screen keep showing the approved version until the change is approved; the review shows Current against Proposed. One open change per mapping: while it is in review the mapping cannot be edited; its author can withdraw it or discard it from My work. (Decided 9 Dec 2026.)
 
 #### Bulk import (screen 7)
 
@@ -476,4 +477,5 @@ Durations are estimates for one developer plus a BA; they become dates at kick-o
 | --- | --- | --- | --- |
 | 0.2 | 2026-12-09 | Shripathi Raman R | Build increment 1: `dmh-screen-tables.js` added to the source files; columns have IDs and mappings refer to them by ID (Data model). Platform settled: Confluence Data Center, same 10.2.14 instance as the Sprint Capacity Planner (Technical Considerations, Open Questions, Resolved) |
 | 0.3 | 2026-12-09 | Shripathi Raman R | Applications are configurable (FR-2, FR-41): admins name any number of applications, each a source application or a reporting portal, instead of the fixed Application A and portal |
+| 0.4 | 2026-12-09 | Shripathi Raman R | FR-27a: a change to an approved mapping waits as a pending copy beside the live version, one open change per mapping |
 | 0.1 | 2026-12-08 | Shripathi Raman R | Initial draft from the design canvas and the design discussion of 23 Nov to 1 Dec 2026; adds My work and Releases & CRs (agreed in principle 1 Dec), Admin settings, record-level merge on save |

@@ -703,6 +703,174 @@
   /** Workflows the wizard may edit; a mapping in review or approved is changed another way (FR-27, FR-11). */
   model.EDITABLE = ['requested', 'draft', 'returned'];
 
+  /* ------------------------------------------------------------------ */
+  /* Changes to approved mappings and review (FR-26, FR-27; US-15, US-16) */
+  /* ------------------------------------------------------------------ */
+
+  /** What a mapping says, as opposed to where it is in review. A pending change holds these. */
+  model.CONTENT_KEYS = ['field', 'domain', 'description', 'owner', 'tags', 'cr', 'targetRelease', 'requestedOnly',
+    'app', 'dwh', 'ext', 'notExtracted', 'appFields', 'portalFields'];
+  /** Where a change is in review. On a new mapping these sit on the record; on a change, inside `pending`. */
+  model.FLOW_KEYS = ['workflow', 'reviewers', 'submittedBy', 'submittedAt', 'reviewComment', 'editedBy', 'editedAt'];
+
+  function pick(o, keys) {
+    var r = {};
+    keys.forEach(function (k) { if (o[k] !== undefined) { r[k] = clone(o[k]); } });
+    return r;
+  }
+
+  /**
+   * The version being worked on: for an approved mapping with a pending change,
+   * the live record with the change laid over it; otherwise the record itself.
+   * `isChange` says which (decided 9 Dec 2026: the live version stays shown
+   * everywhere until the change is approved).
+   */
+  model.proposed = function (m) {
+    if (!m || !m.pending) { return m; }
+    var p = clone(m);
+    delete p.pending;
+    model.FLOW_KEYS.forEach(function (k) { delete p[k]; });
+    Object.keys(m.pending).forEach(function (k) { p[k] = clone(m.pending[k]); });
+    if (!p.workflow) { p.workflow = 'draft'; }
+    p.isChange = true;
+    return p;
+  };
+
+  /** Is this an approved mapping (live), whatever its pending change? */
+  model.isLive = function (m) { return !!m && m.workflow === 'approved'; };
+
+  /** Can the wizard open it for editing? An approved mapping can, unless its change is in review. */
+  model.canEdit = function (m) {
+    if (!m) { return true; }
+    if (model.isLive(m)) { return !m.pending || model.EDITABLE.indexOf(m.pending.workflow || 'draft') !== -1; }
+    return model.EDITABLE.indexOf(m.workflow || 'draft') !== -1;
+  };
+
+  /**
+   * The record to save from the wizard's record `rec`. For a live mapping the
+   * live fields stay as they are and `rec` goes into `pending`.
+   */
+  model.withPending = function (live, rec) {
+    var r = clone(live);
+    r.pending = pick(rec, model.CONTENT_KEYS.concat(model.FLOW_KEYS));
+    if (r.pending.workflow === 'requested') { r.pending.workflow = 'draft'; }
+    return r;
+  };
+
+  /** Drop the pending change (Discard change). */
+  model.withoutPending = function (live) {
+    var r = clone(live);
+    delete r.pending;
+    return r;
+  };
+
+  /** Set where the work is in review, on the record or on its pending change. */
+  model.setFlow = function (m, values) {
+    var r = clone(m);
+    var target = r.pending ? r.pending : r;
+    Object.keys(values).forEach(function (k) {
+      if (values[k] === undefined) { delete target[k]; } else { target[k] = values[k]; }
+    });
+    return r;
+  };
+
+  /** Withdraw from review: a draft again (US-16 AC-3). */
+  model.withdraw = function (m) { return model.setFlow(m, { workflow: 'draft' }); };
+
+  /** Who may decide on it: the reviewers it was sent to, the domain's reviewers and owner, and the governance team. */
+  model.isReviewerOf = function (configDoc, m, user) {
+    var w = model.proposed(m);
+    var d = model.get(configDoc, 'domains', w.domain);
+    var names = [].concat(w.reviewers || [], (d && d.reviewers) || [], d && d.owner ? [d.owner] : [], model.settings(configDoc).governance || []);
+    return hasName(names, user);
+  };
+
+  /** Four eyes (US-15 AC-5): { ok, why }. */
+  model.canDecide = function (configDoc, m, user) {
+    var w = model.proposed(m);
+    if (w.workflow !== 'review') { return { ok: false, why: 'It is not waiting for review' }; }
+    if (lower(w.submittedBy) === lower(user)) { return { ok: false, why: 'You submitted it, so another reviewer has to approve it' }; }
+    if (!model.isReviewerOf(configDoc, m, user)) { return { ok: false, why: 'Only the reviewers of this domain can decide on it' }; }
+    return { ok: true, why: '' };
+  };
+
+  /**
+   * Review queue (US-15 AC-1): mappings and changes waiting for review that
+   * this user reviews or submitted, oldest first.
+   */
+  model.reviewQueue = function (mapDoc, configDoc, user) {
+    return model.list(mapDoc, 'mappings').filter(function (m) {
+      var w = model.proposed(m);
+      return w.workflow === 'review' && (model.isReviewerOf(configDoc, m, user) || lower(w.submittedBy) === lower(user));
+    }).sort(function (a, b) {
+      var x = String(model.proposed(a).submittedAt || ''), y = String(model.proposed(b).submittedAt || '');
+      return x < y ? -1 : x > y ? 1 : 0;
+    });
+  };
+
+  /** Approve & publish (US-15 AC-3): the change becomes the live version, one version up, with the approver. */
+  model.approve = function (m, user, now) {
+    var w = model.proposed(m);
+    var r = clone(m);
+    delete r.pending;
+    model.CONTENT_KEYS.forEach(function (k) { if (w[k] !== undefined) { r[k] = clone(w[k]); } else { delete r[k]; } });
+    r.workflow = 'approved';
+    r.reviewers = clone(w.reviewers || []);
+    r.submittedBy = w.submittedBy;
+    r.submittedAt = w.submittedAt;
+    delete r.reviewComment;
+    r.version = (m.version || 0) + 1;
+    r.approvedBy = user;
+    r.approvedAt = now;
+    r.history = (m.history || []).concat([{ version: r.version, approvedBy: user, approvedAt: now, submittedBy: w.submittedBy || '' }]);
+    return r;
+  };
+
+  /** Return with comment (US-15 AC-4). The comment is required. */
+  model.returnWith = function (m, user, text, now) {
+    var t = String(text || '').trim();
+    if (!t) { return null; }
+    return model.setFlow(m, { workflow: 'returned', reviewComment: { by: user, at: now, text: t } });
+  };
+
+  function fieldName(master, fid) {
+    var f = model.get(master, 'screenFields', fid);
+    var s = f ? model.get(master, 'screens', f.screen) : null;
+    return f ? (s ? s.name + ' › ' : '') + (f.label || fid) : fid;
+  }
+
+  /**
+   * Current against Proposed (US-15 AC-2): one row per part of the mapping,
+   * as text. `live` is null for a new mapping.
+   */
+  model.diff = function (live, proposed, master, configDoc) {
+    function refs(list, extra) {
+      return (list || []).filter(filled).map(function (r) {
+        var x = model.refName(master, r.table, r.column) || (r.table + '.' + r.column);
+        var more = extra ? extra(r) : '';
+        return x + (more ? ' (' + more + ')' : '');
+      }).join('; ');
+    }
+    function dom(id) { var d = model.get(configDoc, 'domains', id); return d ? d.name : (id || ''); }
+    var parts = [
+      ['Business field', function (m) { return m.field || ''; }],
+      ['Domain', function (m) { return dom(m.domain); }],
+      ['Description', function (m) { return m.description || ''; }],
+      ['Business owner', function (m) { return m.owner || ''; }],
+      ['Application DB sources', function (m) { return refs(m.app, function (r) { return [r.usedAs, r.condition].filter(Boolean).join(', '); }); }],
+      ['DWH DB target', function (m) { return refs(m.dwh, function (r) { return [r.transform, r.rule].filter(Boolean).join(': '); }); }],
+      ['Extraction', function (m) { return m.notExtracted ? 'Not extracted yet' : refs(m.ext, function (r) { return r.rule; }); }],
+      ['Source application screens', function (m) { return (m.appFields || []).map(function (f) { return fieldName(master, f); }).join('; '); }],
+      ['Portal screens', function (m) { return (m.portalFields || []).map(function (f) { return fieldName(master, f); }).join('; '); }],
+      ['CR / target release', function (m) { return [m.cr, m.targetRelease].filter(Boolean).join(' · '); }]
+    ];
+    return parts.map(function (p) {
+      var cur = live ? p[1](live) : '';
+      var pro = p[1](proposed);
+      return { label: p[0], current: cur, proposed: pro, changed: live ? cur !== pro : !!pro };
+    });
+  };
+
   /** Uses a retired table or column? */
   function usesRetired(master, m) {
     return refs(m).some(function (r) {
