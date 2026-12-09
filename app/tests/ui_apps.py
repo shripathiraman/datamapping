@@ -7,7 +7,7 @@ Run: python3 tests/ui_apps.py   (add a word to run only tests whose name has it)
 """
 import sys
 
-from fixtures import all_files, att, config, doc, master, mappings
+from fixtures import all_files, att, config, master, mappings
 from uitest import check, run, test
 
 C = "dmh-config.json"

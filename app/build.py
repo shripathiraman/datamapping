@@ -65,7 +65,10 @@ def main():
     text = build()
     out = os.path.join(HERE, OUT)
     if "--check" in sys.argv:
-        current = open(out, encoding="utf-8").read() if os.path.exists(out) else ""
+        current = ""
+        if os.path.exists(out):
+            with open(out, encoding="utf-8") as f:
+                current = f.read()
         if current != text:
             print(OUT + " does not match the sources: run python build.py")
             return 1

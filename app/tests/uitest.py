@@ -7,14 +7,12 @@ and runs test functions registered with @test("US-xx AC-y ...").
 
 Needs: pip install playwright  (uses the installed Chrome, no download)
 """
-import functools
 import http.server
 import json
 import os
 import re
 import socketserver
 import urllib.parse
-import sys
 import tempfile
 import threading
 import traceback
@@ -52,14 +50,21 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         if not m:
             return False
         name = urllib.parse.unquote(m.group(1))
-        path = os.path.join(APP_DIR, os.path.basename(name))
+        root = os.path.realpath(APP_DIR)
+        path = os.path.realpath(os.path.join(root, name))
+        if not path.startswith(root + os.sep) or os.path.dirname(path) != root:
+            # Only files directly in app/ are "attachments"; nothing outside it is served.
+            self.send_response(404)
+            self.end_headers()
+            return True
         mode = Quiet.SERVE["mode"]
         if not os.path.isfile(path) or mode == "missing:" + name:
             self.send_response(404)
             self.send_header("Content-Type", "text/plain")
             self.end_headers()
             return True
-        body = open(path, "rb").read()
+        with open(path, "rb") as f:
+            body = f.read()
         ctype = "text/css" if name.endswith(".css") else "application/javascript"
         self.send_response(200)
         if mode == "nosniff" and name.endswith(".js"):

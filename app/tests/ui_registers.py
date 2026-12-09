@@ -6,7 +6,7 @@ Run: python3 tests/ui_registers.py   (add a word to run only tests whose name ha
 """
 import sys
 
-from fixtures import all_files, att, config, doc, image
+from fixtures import all_files, att, doc, image
 from uitest import check, run, test
 
 M = "dmh-master.json"

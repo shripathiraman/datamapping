@@ -5,7 +5,6 @@ wizard (US-08 to US-12, FR-19, FR-20) and My work, where drafts are found again.
 Run: python3 tests/ui_wizard.py   (add a word to run only tests whose name has it)
 """
 import base64
-import json
 import sys
 
 from fixtures import COMMITMENT, CAPITAL_CALL, EXT_FACT, MAP_009, SCREEN, FIELDS, att, config, doc, png
