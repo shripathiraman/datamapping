@@ -441,5 +441,38 @@ test('US-05 AC-6 Search index and a query over 2,000 mappings take well under a 
   ok(t1 - t0 < 1000 && t2 - t1 < 100, 'index ' + (t1 - t0) + ' ms, query ' + (t2 - t1) + ' ms');
 });
 
+test('Pending change: the live version stays, the proposed view overlays it, approve publishes it', function () {
+  var live = { id: 'MAP-1', rev: 3, field: 'A', domain: 'D-INV', description: 'old', workflow: 'approved', version: 2,
+    approvedBy: 'X', submittedBy: 'S', reviewers: ['X'], app: [], dwh: [], ext: [], appFields: [], portalFields: [] };
+  var draft = model.clone(live); draft.description = 'new'; draft.workflow = 'review'; draft.submittedBy = 'Me'; draft.reviewers = ['R'];
+  var r = model.withPending(live, draft);
+  eq(r.description, 'old', 'live kept');
+  eq(r.workflow, 'approved');
+  eq(r.pending.description, 'new');
+  var p = model.proposed(r);
+  ok(p.isChange && p.description === 'new' && p.workflow === 'review' && p.submittedBy === 'Me', 'proposed view');
+  ok(!model.canEdit(r), 'not editable while in review');
+  eq(model.canDecide(CONFIG, r, 'Me').ok, false, 'four eyes');
+  var d = model.diff(r, p, WM, CONFIG).filter(function (x) { return x.changed; }).map(function (x) { return x.label; });
+  eq(d, ['Description']);
+  var a = model.approve(r, 'R', '2026-12-09T10:00:00Z');
+  ok(!a.pending && a.description === 'new' && a.version === 3 && a.approvedBy === 'R' && a.workflow === 'approved', 'approved');
+  eq(a.history.length, 1);
+  eq(r.description, 'old', 'approve does not change its input');
+});
+
+test('Return needs a comment and keeps the live version; withdraw and discard', function () {
+  var live = { id: 'MAP-1', field: 'A', workflow: 'approved', version: 1, description: 'old' };
+  var r = model.withPending(live, { field: 'A', description: 'new', workflow: 'review', submittedBy: 'S' });
+  eq(model.returnWith(r, 'R', '  ', 'now'), null, 'empty comment refused');
+  var back = model.returnWith(r, 'R', 'Fix it', 'now');
+  ok(back.pending.workflow === 'returned' && back.pending.reviewComment.text === 'Fix it' && back.workflow === 'approved', 'returned');
+  ok(model.canEdit(back), 'editable again');
+  eq(model.withdraw(r).pending.workflow, 'draft');
+  ok(!model.withoutPending(r).pending, 'discarded');
+  var fresh = { id: 'MAP-2', workflow: 'review', submittedBy: 'S' };
+  eq(model.withdraw(fresh).workflow, 'draft', 'a new mapping is withdrawn on the record');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

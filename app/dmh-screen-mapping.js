@@ -100,14 +100,28 @@
       var lin = model.lineage(m, master(), config());
       var status = model.status(m, master());
       var dom = model.get(config(), 'domains', m.domain);
-      var editable = model.EDITABLE.indexOf(m.workflow || 'draft') !== -1;
+      var editable = model.canEdit(m);
+      var p = model.proposed(m);
       var editBtn = editable
-        ? '<a class="dmh-btn" href="' + ui.href('edit', m.id) + '" data-test="edit" data-write>Edit mapping</a>'
-        : '<button type="button" class="dmh-btn" disabled data-test="edit" title="' + (m.workflow === 'review'
-          ? 'Waiting for review: withdraw it from My work to change it' : 'Changing an approved mapping comes with approvals in a later increment') + '">Edit mapping</button>';
-      var bar = editable && m.workflow !== 'requested'
-        ? '<div class="dmh-note" data-test="status-bar">' + (m.workflow === 'returned' ? 'Returned to ' + esc(m.submittedBy || 'the submitter') + ' for changes. ' : 'This is a draft. ') +
-          '<a class="dmh-btn dmh-primary" href="' + ui.href('edit', m.id) + '" data-write>Continue and submit for review</a></div>' : '';
+        ? '<a class="dmh-btn" href="' + ui.href('edit', m.id) + '" data-test="edit" data-write>' + (model.isLive(m) && !m.pending ? 'Change mapping' : 'Edit mapping') + '</a>'
+        : '<button type="button" class="dmh-btn" disabled data-test="edit" title="' + (p.isChange ? 'A change is waiting for review' : 'Waiting for review') +
+          ': withdraw it from My work to change it">Edit mapping</button>';
+      var decide = model.canDecide(config(), m, state.user).ok
+        ? ' <a class="dmh-btn dmh-primary" href="' + ui.href('review', m.id) + '" data-test="open-review">Review it</a>' : '';
+      var bar = '';
+      if (p.isChange) {
+        var words = { draft: 'is a draft', requested: 'is a draft', review: 'is waiting for review', returned: 'was returned for changes' }[p.workflow] || 'is open';
+        bar = '<div class="dmh-note" data-test="status-bar" data-kind="change">A change to this mapping ' + words +
+          (p.editedBy ? ' (' + esc(p.editedBy) + ')' : '') + '. This page shows the approved version until the change is approved. ' +
+          (editable ? '<a class="dmh-btn" href="' + ui.href('edit', m.id) + '" data-write data-test="continue-change">Continue the change</a>' : '') + decide + '</div>';
+      } else if (!model.isLive(m) && editable && m.workflow !== 'requested') {
+        bar = '<div class="dmh-note" data-test="status-bar">' + (m.workflow === 'returned' ? 'Returned to ' + esc(m.submittedBy || 'the submitter') + ' for changes. ' : 'This is a draft. ') +
+          '<button type="button" class="dmh-btn dmh-primary" data-act="submit-step" data-write data-test="bar-submit">Submit for review</button> ' +
+          '<a class="dmh-btn" href="' + ui.href('edit', m.id) + '" data-write data-test="bar-edit">Edit</a></div>';
+      } else if (m.workflow === 'review') {
+        bar = '<div class="dmh-note" data-test="status-bar">Waiting for review by ' + esc((m.reviewers || []).join(', ') || 'a reviewer') +
+          (m.submittedAt ? ' since ' + esc(ui.when(m.submittedAt)) : '') + '.' + decide + '</div>';
+      }
       var cols = COLUMNS.map(function (c) {
         var list = lin[c.key];
         var empty = c.key === 'ext' && m.notExtracted ? 'Not extracted yet (gap)' : 'Nothing recorded';
@@ -140,6 +154,12 @@
         var it = e.target.closest('[data-item]');
         if (it) { state.mapSel.key = it.getAttribute('data-item'); DMH.app.render(); return; }
         if (e.target.closest('[data-act=copy]')) { copyLink(); }
+        if (e.target.closest('[data-act=submit-step]')) {
+          // Submitting goes through the wizard's last step, where the checks and the reviewer are shown (US-16 AC-4).
+          state.wiz = null;
+          state.openStep = { id: m.id, step: 5 };
+          ui.go('edit', m.id);
+        }
       };
     }
   };
