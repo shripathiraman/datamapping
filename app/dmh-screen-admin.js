@@ -1,7 +1,8 @@
 /*
  * dmh-screen-admin.js — Data Mapping Hub · admin settings (FR-5, FR-39, FR-41; US-04)
  *
- * Hub admins and the data governance team, the DWH sync interval, domains with
+ * Hub admins and the data governance team, the DWH sync interval, the
+ * applications whose screens are registered (name and role), domains with
  * their owner and reviewers, and the jobs register with schedules. Only hub
  * admins see this screen (the gear in the top bar). While no admin is named,
  * everyone who may save on the page is treated as one, so the first person
@@ -78,6 +79,72 @@
     });
   }
 
+  /* ---- Applications (screens belong to one of them) ---- */
+
+  function screensOf(appId) {
+    return model.list(master(), 'screens').filter(function (s) { return s.app === appId; });
+  }
+
+  /**
+   * Until applications are saved, the two defaults are used without being
+   * stored; the first change stores them too, so neither silently disappears.
+   */
+  function seedApps() {
+    if (model.list(config(), 'apps').length) { return []; }
+    return model.DEFAULT_APPS.map(function (a) { return ui.put('apps', model.clone(a)); });
+  }
+
+  function editApp(a) {
+    var isNew = !a;
+    a = a || { role: 'portal' };
+    var locked = !isNew && screensOf(a.id).length > 0;
+    var roles = model.ROLES.map(function (r) {
+      return '<label class="dmh-choice"><input type="radio" name="role" value="' + r.id + '"' + (a.role === r.id ? ' checked' : '') +
+        (locked && a.role !== r.id ? ' disabled' : '') + '> <span><b>' + esc(r.label) + '</b> <span class="dmh-muted">— ' + esc(r.hint) + '</span></span></label>';
+    }).join('');
+    ui.modal(isNew ? 'Add an application' : 'Edit application ' + a.name, '<form class="dmh-form" novalidate>' +
+      ui.row('Application name *', 'name', '<input name="name" value="' + esc(a.name || '') + '" autocomplete="off">',
+        'As users know it, e.g. Application A, Data Web Analytics portal') +
+      '<div class="dmh-row" data-row="role"><span class="dmh-label">Role *</span>' + roles +
+      (locked ? '<span class="dmh-hint">The role cannot change while the application has screens: mappings already sort its fields by it.</span>' : '') +
+      '<span class="dmh-err" data-err="role"></span></div></form>', [
+      { label: isNew ? 'Add application' : 'Save', act: 'ok', primary: true }, { label: 'Cancel', act: 'cancel' }
+    ], function (act, dlg) {
+      if (act !== 'ok') { return true; }
+      var f = dlg.querySelector('form');
+      var n = model.clone(a);
+      n.name = f.name.value.trim();
+      var r = f.querySelector('[name=role]:checked');
+      n.role = r ? r.value : '';
+      if (isNew) { n.id = model.appId(config(), n.name); }
+      if (!ui.showErrors(f, model.checkApp(config(), n))) { return false; }
+      var seeded = model.list(config(), 'apps').length > 0;
+      var changes = seedApps().filter(function (c) { return c.id !== n.id; });
+      changes.push(ui.put('apps', n, isNew || !seeded ? null : a));
+      return ui.save('config', changes, isNew ? 'Application ' + n.name + ' added' : 'Application saved');
+    });
+  }
+
+  function deleteApp(a) {
+    var n = screensOf(a.id).length;
+    if (n) {
+      ui.alert('Cannot delete ' + a.name, '<p data-test="delete-refused">It has ' + n + ' screen' + (n > 1 ? 's' : '') +
+        ' in the Screen registry. Delete those screens first.</p>');
+      return;
+    }
+    if (model.apps(config()).length < 2) {
+      ui.alert('Cannot delete ' + a.name, '<p data-test="delete-refused">The hub needs at least one application.</p>');
+      return;
+    }
+    ui.confirm('Delete application ' + a.name + '?', '<p>It has no screens. This cannot be undone.</p>', 'Delete', 'Cancel', true).then(function (ok) {
+      if (!ok) { return; }
+      var seeded = model.list(config(), 'apps').length > 0;
+      var changes = seedApps().filter(function (c) { return c.id !== a.id; });
+      if (seeded) { changes.push(ui.del('apps', a)); }
+      ui.save('config', changes, 'Application ' + a.name + ' deleted');
+    });
+  }
+
   /* ---- Jobs ---- */
 
   function multiSelect(name, tables, chosen) {
@@ -139,14 +206,14 @@
   /* ---- Screen ---- */
 
   screens.admin = {
-    render: function (main) {
+    render: function (main, route) {
       var s = model.settings(config());
       var domains = model.list(config(), 'domains').slice().sort(function (a, b) { return a.name < b.name ? -1 : 1; });
       var jobs = model.list(config(), 'jobs').slice().sort(function (a, b) { return a.name < b.name ? -1 : 1; });
       var boot = !s.admins.length
         ? '<div class="dmh-note" data-test="bootstrap">No hub admin is named yet, so everyone who may edit this page can change these settings. Add the hub admins below.</div>' : '';
 
-      main.innerHTML = '<div class="dmh-page-head"><h1>Admin settings</h1><p>People, domains and reviewers, and the jobs that move data to the portal.</p></div>' + boot +
+      main.innerHTML = '<div class="dmh-page-head"><h1>Admin settings</h1><p>People, applications, domains and reviewers, and the jobs that move data to the portal.</p></div>' + boot +
         '<form class="dmh-card dmh-form" data-test="settings" novalidate><h2>People and timing</h2>' +
         '<div class="dmh-cols">' +
         ui.row('Hub admins', 'admins', '<textarea name="admins" rows="3">' + esc(s.admins.join('\n')) + '</textarea>', 'Confluence display names, one per line. They see this screen and change tables.') +
@@ -158,6 +225,18 @@
         '<div class="dmh-row"><span class="dmh-label">Current release</span><span data-test="current-release">' + esc(s.currentRelease || 'None yet') +
         '</span><span class="dmh-hint">Set by Go live on Releases & CRs.</span></div></div>' +
         '<div class="dmh-form-actions"><button type="submit" class="dmh-btn dmh-primary" data-write>Save settings</button></div></form>' +
+
+        '<div class="dmh-card" data-test="apps" id="dmh-apps"><div class="dmh-card-head"><div><h2>Applications</h2>' +
+        '<p class="dmh-muted">The applications whose screens are recorded in the Screen registry. A source application is where users enter data; ' +
+        'a reporting portal shows the extracted data.</p></div>' +
+        '<button type="button" class="dmh-btn" data-act="add-app" data-write>+ Add application</button></div>' +
+        '<table class="dmh-table"><thead><tr><th>Application</th><th>Role</th><th>Screens</th><th></th></tr></thead><tbody>' +
+        model.apps(config()).map(function (a) {
+          return '<tr data-id="' + esc(a.id) + '"><td class="dmh-strong">' + esc(a.name) + ' <span class="dmh-muted dmh-mono">' + esc(a.id) + '</span></td>' +
+            '<td>' + esc(model.role(a.role).label) + '</td><td class="dmh-num">' + screensOf(a.id).length + '</td>' +
+            '<td class="dmh-actions"><button type="button" class="dmh-link" data-act="edit-app" data-write>Edit</button>' +
+            '<button type="button" class="dmh-link dmh-link-bad" data-act="delete-app" data-write>Delete</button></td></tr>';
+        }).join('') + '</tbody></table></div>' +
 
         '<div class="dmh-card" data-test="domains"><div class="dmh-card-head"><h2>Domains and reviewers</h2>' +
         '<button type="button" class="dmh-btn" data-act="add-domain" data-write>+ Add domain</button></div>' +
@@ -178,6 +257,7 @@
             '<button type="button" class="dmh-link dmh-link-bad" data-act="delete-job" data-write>Delete</button></td></tr>';
         }).join('') || '<tr><td colspan="5" class="dmh-empty">No jobs yet.</td></tr>') + '</tbody></table></div>';
 
+      if (route && route.id === 'apps') { main.querySelector('[data-test=apps]').scrollIntoView({ block: 'start' }); }
       var form = main.querySelector('[data-test=settings]');
       form.onsubmit = function (e) { e.preventDefault(); saveSettings(form); };
       main.onclick = function (e) {
@@ -186,6 +266,9 @@
         var act = b.getAttribute('data-act');
         var tr = b.closest('[data-id]');
         var id = tr && tr.getAttribute('data-id');
+        if (act === 'add-app') { editApp(null); }
+        if (act === 'edit-app') { editApp(model.app(config(), id)); }
+        if (act === 'delete-app') { deleteApp(model.app(config(), id)); }
         if (act === 'add-domain') { editDomain(null); }
         if (act === 'edit-domain') { editDomain(model.get(config(), 'domains', id)); }
         if (act === 'delete-domain') { remove('domains', model.get(config(), 'domains', id)); }

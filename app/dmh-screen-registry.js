@@ -2,7 +2,7 @@
  * dmh-screen-registry.js — Data Mapping Hub · screen registry and field lists
  * (FR-2, FR-3, FR-4; US-02, US-03)
  *
- * Each screen of Application A and of the portal is recorded once with its
+ * Each screen of every configured application (Admin settings) is recorded once with its
  * menu path and screenshot, and holds the list of every field on it. Mappings
  * point at those fields, so a renamed menu or label is fixed in one place and
  * unmapped fields show up as gaps. Anyone who may save on the page can
@@ -21,6 +21,9 @@
 
   function master() { return state.files.master.doc; }
   function mappings() { return state.files.mappings.doc; }
+  function config() { return state.files.config.doc; }
+  function apps() { return model.apps(config()); }
+  function firstApp() { var a = apps()[0]; return a ? a.id : ''; }
 
   function pathText(p) { return (p || []).join(' › '); }
   function splitPath(text) {
@@ -44,7 +47,7 @@
   /* ---- Register a new screen ---- */
 
   function draft() {
-    if (!state.regDraft) { state.regDraft = { app: state.screensApp || 'APP_A', navPath: [], name: '', id: '', url: '', file: null }; }
+    if (!state.regDraft) { state.regDraft = { app: state.screensApp || firstApp(), navPath: [], name: '', id: '', url: '', file: null }; }
     return state.regDraft;
   }
 
@@ -56,8 +59,8 @@
     }).join('');
     return '<form class="dmh-card dmh-form" data-test="register-form" novalidate><h2>Register a screen</h2>' +
       '<p class="dmh-form-sum" data-test="form-summary" hidden></p>' +
-      ui.row('Application *', 'app', '<select name="app">' + model.APPS.map(function (a) {
-        return '<option value="' + a.id + '"' + (a.id === d.app ? ' selected' : '') + '>' + esc(a.label) + '</option>';
+      ui.row('Application *', 'app', '<select name="app">' + apps().map(function (a) {
+        return '<option value="' + esc(a.id) + '"' + (a.id === d.app ? ' selected' : '') + '>' + esc(a.name) + '</option>';
       }).join('') + '</select>') +
       '<div class="dmh-row" data-row="navPath"><span class="dmh-label">Navigation path * <span class="dmh-muted">— add each menu level in order</span></span>' +
       '<div class="dmh-path" data-test="path-chips">' + (chips || '<span class="dmh-muted">No level yet</span>') + '</div>' +
@@ -90,7 +93,7 @@
     var lvl = form.level.value.trim();
     if (lvl) { d.navPath.push(lvl); form.level.value = ''; }
     var s = { id: d.id.trim(), app: d.app, name: d.name.trim(), navPath: d.navPath.slice(), url: d.url.trim() };
-    var e = model.checkScreen(master(), s, true);
+    var e = model.checkScreen(master(), s, true, config());
     var imgErr = d.file ? model.checkImage(d.file) : null;
     if (imgErr) { e.file = imgErr; }
     if (!ui.showErrors(form, e)) { return; }
@@ -122,7 +125,7 @@
       n.name = f.name.value.trim();
       n.navPath = splitPath(f.navPath.value);
       n.url = f.url.value.trim();
-      if (!ui.showErrors(f, model.checkScreen(master(), n, false))) { return false; }
+      if (!ui.showErrors(f, model.checkScreen(master(), n, false, config()))) { return false; }
       return ui.save('master', [ui.put('screens', n, s)], 'Screen saved');
     });
   }
@@ -226,7 +229,7 @@
         '<button type="button" class="dmh-link dmh-link-bad" data-act="delete-field" data-write>Delete</button></td></tr>';
     }).join('');
     return '<div class="dmh-card" data-test="screen-detail"><div class="dmh-card-head"><div>' +
-      '<div class="dmh-eyebrow">' + esc(model.app(s.app).label) + '</div><div class="dmh-crumbs" data-test="crumbs">' + crumbs + '</div>' +
+      '<div class="dmh-eyebrow">' + esc((model.app(config(), s.app) || { name: s.app + ' (application removed)' }).name) + '</div><div class="dmh-crumbs" data-test="crumbs">' + crumbs + '</div>' +
       '<h2>' + esc(s.name) + ' <span class="dmh-muted dmh-mono">' + esc(s.id) + '</span></h2>' +
       '<p class="dmh-muted" data-test="counts">' + counts.fields + ' fields · ' + counts.notMapped + ' not mapped</p></div>' +
       '<div class="dmh-head-actions"><button type="button" class="dmh-btn" data-act="edit-screen" data-write>Edit</button>' +
@@ -252,15 +255,15 @@
       var all = model.list(master(), 'screens');
       var isNew = route.id === 'new';
       var sel = !isNew && route.id ? model.get(master(), 'screens', route.id) : null;
-      var app = sel ? sel.app : (state.screensApp || 'APP_A');
+      var app = sel ? sel.app : (model.app(config(), state.screensApp) ? state.screensApp : firstApp());
       state.screensApp = app;
       var mf = state.marking ? model.get(master(), 'screenFields', state.marking) : null;
       if (!sel || !mf || mf.screen !== sel.id) { state.marking = null; }
 
-      var tabs = model.APPS.map(function (a) {
+      var tabs = apps().map(function (a) {
         var n = all.filter(function (s) { return s.app === a.id; }).length;
-        return '<button type="button" class="dmh-tab' + (a.id === app ? ' dmh-tab-on' : '') + '" data-app="' + a.id + '">' +
-          esc(a.id === 'APP_A' ? 'Application A' : 'Portal') + ' <span class="dmh-count">' + n + '</span></button>';
+        return '<button type="button" class="dmh-tab' + (a.id === app ? ' dmh-tab-on' : '') + '" data-app="' + esc(a.id) + '" title="' +
+          esc(model.role(a.role).label) + '">' + esc(a.name) + ' <span class="dmh-count">' + n + '</span></button>';
       }).join('');
       var list = all.filter(function (s) { return s.app === app; }).sort(function (a, b) { return pathText(a.navPath) < pathText(b.navPath) ? -1 : 1; });
       var left = '<div class="dmh-tabs">' + tabs + '</div><ul class="dmh-list" data-test="screen-list">' + (list.length ? list.map(function (s) {
@@ -276,7 +279,8 @@
         : '<div class="dmh-placeholder"><h2>Screen registry</h2><p>Each screen, its menu path and every field on it are recorded once. ' +
           'Mappings point to these fields, so a renamed menu or label is fixed in one place, and unmapped fields show up as gaps.</p></div>';
 
-      main.innerHTML = '<div class="dmh-page-head"><h1>Screen registry</h1><p>Screens of Application A and the Data Web Analytics portal, with the fields on each.</p></div>' +
+      main.innerHTML = '<div class="dmh-page-head"><h1>Screen registry</h1><p>Screens of ' + esc(apps().map(function (a) { return a.name; }).join(', ')) + ', with the fields on each.' +
+        (state.isAdmin ? ' <a class="dmh-link" href="' + ui.href('admin', 'apps') + '" data-test="configure-apps">Configure applications</a>' : '') + '</p></div>' +
         '<div class="dmh-split"><aside class="dmh-side">' + left + '</aside><section class="dmh-detail">' + right + '</section></div>';
 
       main.querySelectorAll('img[data-shot]').forEach(function (img) {

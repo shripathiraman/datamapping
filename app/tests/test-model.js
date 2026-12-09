@@ -365,5 +365,37 @@ test('US-12 Mapping IDs count up from the highest', function () {
   ok(model.checkStep(5, { reviewers: [] }, W()).reviewers, 'reviewer required');
 });
 
+/* ---------------- Configurable applications (Screen registry) ---------------- */
+
+test('Apps: defaults until saved; stored list replaces them, sources first', function () {
+  eq(model.apps(doc()).map(function (a) { return a.id; }), ['APP_A', 'DWA_PORTAL']);
+  var cfg = doc({ apps: [{ id: 'MUREX', name: 'Murex', role: 'portal' }, { id: 'CRM', name: 'CRM', role: 'source' }, { id: 'BI', name: 'BI', role: 'portal' }] });
+  eq(model.apps(cfg).map(function (a) { return a.id; }), ['CRM', 'BI', 'MUREX']);
+  eq(model.app(cfg, 'APP_A'), null, 'defaults gone once saved');
+  ok(model.checkScreen(doc(), { id: 'S1', app: 'APP_A', name: 'n', navPath: ['a'] }, true, cfg).app, 'unknown app');
+  eq(model.checkScreen(doc(), { id: 'S1', app: 'CRM', name: 'n', navPath: ['a'] }, true, cfg), {});
+});
+
+test('Apps: name unique, role required, ID from the name', function () {
+  ok(/exists/.test(model.checkApp(doc(), { name: 'application a', role: 'source' }).name));
+  ok(model.checkApp(doc(), { name: 'X', role: '' }).role);
+  eq(model.checkApp(doc(), { id: 'APP_A', name: 'Application A', role: 'source' }), {}, 'itself');
+  eq(model.appId(doc(), 'Murex front-office'), 'MUREX_FRONT_OFFICE');
+  eq(model.appId(doc(), 'App A'), 'APP_A_2', 'taken id');
+});
+
+test('Apps: a mapping sorts screen fields by the role of their application', function () {
+  var cfg = doc({ apps: [{ id: 'CRM', name: 'CRM', role: 'source' }, { id: 'BI', name: 'BI', role: 'portal' }] });
+  var mm = doc({ screens: [{ id: 'S-CRM', app: 'CRM' }, { id: 'S-BI', app: 'BI' }],
+    screenFields: [{ id: 'S-CRM-F01', screen: 'S-CRM' }, { id: 'S-BI-F01', screen: 'S-BI' }] });
+  var m = model.newMapping();
+  m.screens = [{ app: 'BI', screen: 'S-BI', field: 'S-BI-F01' }, { app: 'CRM', screen: 'S-CRM', field: 'S-CRM-F01' }];
+  var r = model.toRecord(m, mm, cfg);
+  eq(r.appFields, ['S-CRM-F01']);
+  eq(r.portalFields, ['S-BI-F01']);
+  eq(model.toWorking(r, mm, cfg).screens.map(function (x) { return x.app; }), ['CRM', 'BI']);
+  eq(model.defaultScreenApp(cfg), 'BI', 'new rows start on a portal');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

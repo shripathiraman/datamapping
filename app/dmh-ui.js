@@ -148,6 +148,7 @@
       case 'screenFields': return 'Field "' + (r.label || r.id) + '"';
       case 'domains': return 'Domain ' + (r.name || r.id);
       case 'jobs': return 'Job ' + (r.name || r.id);
+      case 'apps': return 'Application ' + (r.name || r.id);
       case 'settings': return 'Hub settings';
       case 'mappings': return 'Mapping ' + r.id + (r.field ? ' ' + r.field : '');
       default: return coll + ' ' + r.id;

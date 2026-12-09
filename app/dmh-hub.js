@@ -59,10 +59,21 @@
     { id: 'EXTRACT', code: 'EXT', label: 'Extraction' }
   ];
 
-  /** Applications that have screens. */
-  model.APPS = [
-    { id: 'APP_A', label: 'Application A' },
-    { id: 'DWA_PORTAL', label: 'Data Web Analytics portal' }
+  /**
+   * Applications that have screens are configured by hub admins (config file,
+   * collection "apps"): any number, each with a name and a role. The role is
+   * what lineage and coverage need: a source application is where users enter
+   * data (its screens go in a mapping's appFields), a reporting portal shows
+   * extracted data (portalFields). Until an admin saves applications, these
+   * two defaults are used.
+   */
+  model.ROLES = [
+    { id: 'source', label: 'Source application', hint: 'users enter or see data that is stored in the Application DB' },
+    { id: 'portal', label: 'Reporting portal', hint: 'shows data that comes from the extraction layer' }
+  ];
+  model.DEFAULT_APPS = [
+    { id: 'APP_A', name: 'Application A', role: 'source' },
+    { id: 'DWA_PORTAL', name: 'Data Web Analytics portal', role: 'portal' }
   ];
 
   /** Kinds of field on a screen (FR-3). Technical fields are not counted in coverage. */
@@ -75,8 +86,23 @@
   model.layer = function (id) {
     return model.LAYERS.filter(function (l) { return l.id === id; })[0] || null;
   };
-  model.app = function (id) {
-    return model.APPS.filter(function (a) { return a.id === id; })[0] || null;
+  model.role = function (id) {
+    return model.ROLES.filter(function (r) { return r.id === id; })[0] || null;
+  };
+
+  /** The applications of the hub: source applications first, then portals, by name. */
+  model.apps = function (configDoc) {
+    var stored = configDoc ? model.list(configDoc, 'apps') : [];
+    var list = (stored.length ? stored : model.DEFAULT_APPS).slice();
+    return list.sort(function (a, b) {
+      if (a.role !== b.role) { return a.role === 'source' ? -1 : 1; }
+      return String(a.name).toLowerCase() < String(b.name).toLowerCase() ? -1 : 1;
+    });
+  };
+
+  /** One application by id, or null. */
+  model.app = function (configDoc, id) {
+    return model.apps(configDoc).filter(function (a) { return a.id === id; })[0] || null;
   };
 
   /* ------------------------------------------------------------------ */
@@ -294,10 +320,10 @@
     return e;
   };
 
-  /** Screen (FR-2, US-02 AC-2 and AC-3). isNew: the ID must not exist yet. */
-  model.checkScreen = function (master, s, isNew) {
+  /** Screen (FR-2, US-02 AC-2 and AC-3). isNew: the ID must not exist yet. configDoc: the applications. */
+  model.checkScreen = function (master, s, isNew, configDoc) {
     var e = {};
-    if (!model.app(s.app)) { e.app = 'Choose the application'; }
+    if (!model.app(configDoc, s.app)) { e.app = 'Choose the application'; }
     var path = (s.navPath || []).map(function (p) { return String(p || '').trim(); });
     if (!path.length || path.some(function (p) { return !p; })) { e.navPath = 'Add each menu level, none empty'; }
     if (!String(s.name || '').trim()) { e.name = 'Enter the screen name'; }
@@ -307,6 +333,25 @@
       e.id = 'Screen ID ' + s.id + ' is already registered';
     }
     return e;
+  };
+
+  /** Application (admin settings): name required and unique, a known role. */
+  model.checkApp = function (configDoc, a) {
+    var e = {};
+    if (!String(a.name || '').trim()) { e.name = 'Enter the application name'; }
+    else if (model.apps(configDoc).some(function (x) { return x.id !== a.id && lower(x.name) === lower(a.name); })) {
+      e.name = 'An application called ' + String(a.name).trim() + ' exists';
+    }
+    if (!model.role(a.role)) { e.role = 'Choose the role'; }
+    return e;
+  };
+
+  /** ID for a new application from its name, e.g. "Murex front office" -> MUREX_FRONT_OFFICE. Fixed once saved. */
+  model.appId = function (configDoc, name) {
+    var base = upper(name).replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24) || 'APP';
+    var id = base;
+    for (var n = 2; model.app(configDoc, id); n++) { id = base + '_' + n; }
+    return id;
   };
 
   /** Field on a screen (FR-3). */
@@ -709,9 +754,10 @@
 
   /**
    * The record the wizard saves, from its working copy: blank rows dropped,
-   * screen rows turned into appFields / portalFields (FR-4: IDs only).
+   * screen rows turned into appFields (source applications) and portalFields
+   * (reporting portals) by the role of the screen's application (FR-4: IDs only).
    */
-  model.toRecord = function (m, master) {
+  model.toRecord = function (m, master, configDoc) {
     var r = clone(m);
     r.field = String(r.field || '').trim();
     r.app = (r.app || []).filter(filled);
@@ -722,15 +768,23 @@
     (r.screens || []).forEach(function (s) {
       var scr = model.get(master, 'screens', s.screen);
       if (!scr || !s.field) { return; }
-      var list = scr.app === 'APP_A' ? r.appFields : r.portalFields;
+      var a = model.app(configDoc, scr.app);
+      var list = a && a.role === 'source' ? r.appFields : r.portalFields;
       if (list.indexOf(s.field) === -1) { list.push(s.field); }
     });
     delete r.screens;
     return r;
   };
 
+  /** The application a new screen row in the wizard starts with: the first portal, else the first application. */
+  model.defaultScreenApp = function (configDoc) {
+    var apps = model.apps(configDoc);
+    var p = apps.filter(function (a) { return a.role === 'portal'; })[0] || apps[0];
+    return p ? p.id : '';
+  };
+
   /** The wizard's working copy of a saved record: screen rows rebuilt from the field IDs. */
-  model.toWorking = function (rec, master) {
+  model.toWorking = function (rec, master, configDoc) {
     var m = clone(rec);
     var base = model.newMapping();
     Object.keys(base).forEach(function (k) { if (m[k] === undefined) { m[k] = base[k]; } });
@@ -740,7 +794,7 @@
     m.screens = [].concat(m.appFields || [], m.portalFields || []).map(function (fid) {
       var f = model.get(master, 'screenFields', fid);
       var scr = f ? model.get(master, 'screens', f.screen) : null;
-      return { app: scr ? scr.app : 'DWA_PORTAL', screen: f ? f.screen : '', field: fid };
+      return { app: scr ? scr.app : model.defaultScreenApp(configDoc), screen: f ? f.screen : '', field: fid };
     });
     return m;
   };
@@ -1130,6 +1184,7 @@
       case 'screenFields': return 'Field "' + (r.label || r.id) + '"';
       case 'domains': return 'Domain ' + (r.name || r.id);
       case 'jobs': return 'Job ' + (r.name || r.id);
+      case 'apps': return 'Application ' + (r.name || r.id);
       case 'settings': return 'Hub settings';
       case 'mappings': return 'Mapping ' + r.id + (r.field ? ' ' + r.field : '');
       default: return coll + ' ' + r.id;
@@ -1583,7 +1638,7 @@
  * dmh-screen-registry.js — Data Mapping Hub · screen registry and field lists
  * (FR-2, FR-3, FR-4; US-02, US-03)
  *
- * Each screen of Application A and of the portal is recorded once with its
+ * Each screen of every configured application (Admin settings) is recorded once with its
  * menu path and screenshot, and holds the list of every field on it. Mappings
  * point at those fields, so a renamed menu or label is fixed in one place and
  * unmapped fields show up as gaps. Anyone who may save on the page can
@@ -1602,6 +1657,9 @@
 
   function master() { return state.files.master.doc; }
   function mappings() { return state.files.mappings.doc; }
+  function config() { return state.files.config.doc; }
+  function apps() { return model.apps(config()); }
+  function firstApp() { var a = apps()[0]; return a ? a.id : ''; }
 
   function pathText(p) { return (p || []).join(' › '); }
   function splitPath(text) {
@@ -1625,7 +1683,7 @@
   /* ---- Register a new screen ---- */
 
   function draft() {
-    if (!state.regDraft) { state.regDraft = { app: state.screensApp || 'APP_A', navPath: [], name: '', id: '', url: '', file: null }; }
+    if (!state.regDraft) { state.regDraft = { app: state.screensApp || firstApp(), navPath: [], name: '', id: '', url: '', file: null }; }
     return state.regDraft;
   }
 
@@ -1637,8 +1695,8 @@
     }).join('');
     return '<form class="dmh-card dmh-form" data-test="register-form" novalidate><h2>Register a screen</h2>' +
       '<p class="dmh-form-sum" data-test="form-summary" hidden></p>' +
-      ui.row('Application *', 'app', '<select name="app">' + model.APPS.map(function (a) {
-        return '<option value="' + a.id + '"' + (a.id === d.app ? ' selected' : '') + '>' + esc(a.label) + '</option>';
+      ui.row('Application *', 'app', '<select name="app">' + apps().map(function (a) {
+        return '<option value="' + esc(a.id) + '"' + (a.id === d.app ? ' selected' : '') + '>' + esc(a.name) + '</option>';
       }).join('') + '</select>') +
       '<div class="dmh-row" data-row="navPath"><span class="dmh-label">Navigation path * <span class="dmh-muted">— add each menu level in order</span></span>' +
       '<div class="dmh-path" data-test="path-chips">' + (chips || '<span class="dmh-muted">No level yet</span>') + '</div>' +
@@ -1671,7 +1729,7 @@
     var lvl = form.level.value.trim();
     if (lvl) { d.navPath.push(lvl); form.level.value = ''; }
     var s = { id: d.id.trim(), app: d.app, name: d.name.trim(), navPath: d.navPath.slice(), url: d.url.trim() };
-    var e = model.checkScreen(master(), s, true);
+    var e = model.checkScreen(master(), s, true, config());
     var imgErr = d.file ? model.checkImage(d.file) : null;
     if (imgErr) { e.file = imgErr; }
     if (!ui.showErrors(form, e)) { return; }
@@ -1703,7 +1761,7 @@
       n.name = f.name.value.trim();
       n.navPath = splitPath(f.navPath.value);
       n.url = f.url.value.trim();
-      if (!ui.showErrors(f, model.checkScreen(master(), n, false))) { return false; }
+      if (!ui.showErrors(f, model.checkScreen(master(), n, false, config()))) { return false; }
       return ui.save('master', [ui.put('screens', n, s)], 'Screen saved');
     });
   }
@@ -1807,7 +1865,7 @@
         '<button type="button" class="dmh-link dmh-link-bad" data-act="delete-field" data-write>Delete</button></td></tr>';
     }).join('');
     return '<div class="dmh-card" data-test="screen-detail"><div class="dmh-card-head"><div>' +
-      '<div class="dmh-eyebrow">' + esc(model.app(s.app).label) + '</div><div class="dmh-crumbs" data-test="crumbs">' + crumbs + '</div>' +
+      '<div class="dmh-eyebrow">' + esc((model.app(config(), s.app) || { name: s.app + ' (application removed)' }).name) + '</div><div class="dmh-crumbs" data-test="crumbs">' + crumbs + '</div>' +
       '<h2>' + esc(s.name) + ' <span class="dmh-muted dmh-mono">' + esc(s.id) + '</span></h2>' +
       '<p class="dmh-muted" data-test="counts">' + counts.fields + ' fields · ' + counts.notMapped + ' not mapped</p></div>' +
       '<div class="dmh-head-actions"><button type="button" class="dmh-btn" data-act="edit-screen" data-write>Edit</button>' +
@@ -1833,15 +1891,15 @@
       var all = model.list(master(), 'screens');
       var isNew = route.id === 'new';
       var sel = !isNew && route.id ? model.get(master(), 'screens', route.id) : null;
-      var app = sel ? sel.app : (state.screensApp || 'APP_A');
+      var app = sel ? sel.app : (model.app(config(), state.screensApp) ? state.screensApp : firstApp());
       state.screensApp = app;
       var mf = state.marking ? model.get(master(), 'screenFields', state.marking) : null;
       if (!sel || !mf || mf.screen !== sel.id) { state.marking = null; }
 
-      var tabs = model.APPS.map(function (a) {
+      var tabs = apps().map(function (a) {
         var n = all.filter(function (s) { return s.app === a.id; }).length;
-        return '<button type="button" class="dmh-tab' + (a.id === app ? ' dmh-tab-on' : '') + '" data-app="' + a.id + '">' +
-          esc(a.id === 'APP_A' ? 'Application A' : 'Portal') + ' <span class="dmh-count">' + n + '</span></button>';
+        return '<button type="button" class="dmh-tab' + (a.id === app ? ' dmh-tab-on' : '') + '" data-app="' + esc(a.id) + '" title="' +
+          esc(model.role(a.role).label) + '">' + esc(a.name) + ' <span class="dmh-count">' + n + '</span></button>';
       }).join('');
       var list = all.filter(function (s) { return s.app === app; }).sort(function (a, b) { return pathText(a.navPath) < pathText(b.navPath) ? -1 : 1; });
       var left = '<div class="dmh-tabs">' + tabs + '</div><ul class="dmh-list" data-test="screen-list">' + (list.length ? list.map(function (s) {
@@ -1857,7 +1915,8 @@
         : '<div class="dmh-placeholder"><h2>Screen registry</h2><p>Each screen, its menu path and every field on it are recorded once. ' +
           'Mappings point to these fields, so a renamed menu or label is fixed in one place, and unmapped fields show up as gaps.</p></div>';
 
-      main.innerHTML = '<div class="dmh-page-head"><h1>Screen registry</h1><p>Screens of Application A and the Data Web Analytics portal, with the fields on each.</p></div>' +
+      main.innerHTML = '<div class="dmh-page-head"><h1>Screen registry</h1><p>Screens of ' + esc(apps().map(function (a) { return a.name; }).join(', ')) + ', with the fields on each.' +
+        (state.isAdmin ? ' <a class="dmh-link" href="' + ui.href('admin', 'apps') + '" data-test="configure-apps">Configure applications</a>' : '') + '</p></div>' +
         '<div class="dmh-split"><aside class="dmh-side">' + left + '</aside><section class="dmh-detail">' + right + '</section></div>';
 
       main.querySelectorAll('img[data-shot]').forEach(function (img) {
@@ -1923,7 +1982,8 @@
 /*
  * dmh-screen-admin.js — Data Mapping Hub · admin settings (FR-5, FR-39, FR-41; US-04)
  *
- * Hub admins and the data governance team, the DWH sync interval, domains with
+ * Hub admins and the data governance team, the DWH sync interval, the
+ * applications whose screens are registered (name and role), domains with
  * their owner and reviewers, and the jobs register with schedules. Only hub
  * admins see this screen (the gear in the top bar). While no admin is named,
  * everyone who may save on the page is treated as one, so the first person
@@ -2000,6 +2060,72 @@
     });
   }
 
+  /* ---- Applications (screens belong to one of them) ---- */
+
+  function screensOf(appId) {
+    return model.list(master(), 'screens').filter(function (s) { return s.app === appId; });
+  }
+
+  /**
+   * Until applications are saved, the two defaults are used without being
+   * stored; the first change stores them too, so neither silently disappears.
+   */
+  function seedApps() {
+    if (model.list(config(), 'apps').length) { return []; }
+    return model.DEFAULT_APPS.map(function (a) { return ui.put('apps', model.clone(a)); });
+  }
+
+  function editApp(a) {
+    var isNew = !a;
+    a = a || { role: 'portal' };
+    var locked = !isNew && screensOf(a.id).length > 0;
+    var roles = model.ROLES.map(function (r) {
+      return '<label class="dmh-choice"><input type="radio" name="role" value="' + r.id + '"' + (a.role === r.id ? ' checked' : '') +
+        (locked && a.role !== r.id ? ' disabled' : '') + '> <span><b>' + esc(r.label) + '</b> <span class="dmh-muted">— ' + esc(r.hint) + '</span></span></label>';
+    }).join('');
+    ui.modal(isNew ? 'Add an application' : 'Edit application ' + a.name, '<form class="dmh-form" novalidate>' +
+      ui.row('Application name *', 'name', '<input name="name" value="' + esc(a.name || '') + '" autocomplete="off">',
+        'As users know it, e.g. Application A, Data Web Analytics portal') +
+      '<div class="dmh-row" data-row="role"><span class="dmh-label">Role *</span>' + roles +
+      (locked ? '<span class="dmh-hint">The role cannot change while the application has screens: mappings already sort its fields by it.</span>' : '') +
+      '<span class="dmh-err" data-err="role"></span></div></form>', [
+      { label: isNew ? 'Add application' : 'Save', act: 'ok', primary: true }, { label: 'Cancel', act: 'cancel' }
+    ], function (act, dlg) {
+      if (act !== 'ok') { return true; }
+      var f = dlg.querySelector('form');
+      var n = model.clone(a);
+      n.name = f.name.value.trim();
+      var r = f.querySelector('[name=role]:checked');
+      n.role = r ? r.value : '';
+      if (isNew) { n.id = model.appId(config(), n.name); }
+      if (!ui.showErrors(f, model.checkApp(config(), n))) { return false; }
+      var seeded = model.list(config(), 'apps').length > 0;
+      var changes = seedApps().filter(function (c) { return c.id !== n.id; });
+      changes.push(ui.put('apps', n, isNew || !seeded ? null : a));
+      return ui.save('config', changes, isNew ? 'Application ' + n.name + ' added' : 'Application saved');
+    });
+  }
+
+  function deleteApp(a) {
+    var n = screensOf(a.id).length;
+    if (n) {
+      ui.alert('Cannot delete ' + a.name, '<p data-test="delete-refused">It has ' + n + ' screen' + (n > 1 ? 's' : '') +
+        ' in the Screen registry. Delete those screens first.</p>');
+      return;
+    }
+    if (model.apps(config()).length < 2) {
+      ui.alert('Cannot delete ' + a.name, '<p data-test="delete-refused">The hub needs at least one application.</p>');
+      return;
+    }
+    ui.confirm('Delete application ' + a.name + '?', '<p>It has no screens. This cannot be undone.</p>', 'Delete', 'Cancel', true).then(function (ok) {
+      if (!ok) { return; }
+      var seeded = model.list(config(), 'apps').length > 0;
+      var changes = seedApps().filter(function (c) { return c.id !== a.id; });
+      if (seeded) { changes.push(ui.del('apps', a)); }
+      ui.save('config', changes, 'Application ' + a.name + ' deleted');
+    });
+  }
+
   /* ---- Jobs ---- */
 
   function multiSelect(name, tables, chosen) {
@@ -2061,14 +2187,14 @@
   /* ---- Screen ---- */
 
   screens.admin = {
-    render: function (main) {
+    render: function (main, route) {
       var s = model.settings(config());
       var domains = model.list(config(), 'domains').slice().sort(function (a, b) { return a.name < b.name ? -1 : 1; });
       var jobs = model.list(config(), 'jobs').slice().sort(function (a, b) { return a.name < b.name ? -1 : 1; });
       var boot = !s.admins.length
         ? '<div class="dmh-note" data-test="bootstrap">No hub admin is named yet, so everyone who may edit this page can change these settings. Add the hub admins below.</div>' : '';
 
-      main.innerHTML = '<div class="dmh-page-head"><h1>Admin settings</h1><p>People, domains and reviewers, and the jobs that move data to the portal.</p></div>' + boot +
+      main.innerHTML = '<div class="dmh-page-head"><h1>Admin settings</h1><p>People, applications, domains and reviewers, and the jobs that move data to the portal.</p></div>' + boot +
         '<form class="dmh-card dmh-form" data-test="settings" novalidate><h2>People and timing</h2>' +
         '<div class="dmh-cols">' +
         ui.row('Hub admins', 'admins', '<textarea name="admins" rows="3">' + esc(s.admins.join('\n')) + '</textarea>', 'Confluence display names, one per line. They see this screen and change tables.') +
@@ -2080,6 +2206,18 @@
         '<div class="dmh-row"><span class="dmh-label">Current release</span><span data-test="current-release">' + esc(s.currentRelease || 'None yet') +
         '</span><span class="dmh-hint">Set by Go live on Releases & CRs.</span></div></div>' +
         '<div class="dmh-form-actions"><button type="submit" class="dmh-btn dmh-primary" data-write>Save settings</button></div></form>' +
+
+        '<div class="dmh-card" data-test="apps" id="dmh-apps"><div class="dmh-card-head"><div><h2>Applications</h2>' +
+        '<p class="dmh-muted">The applications whose screens are recorded in the Screen registry. A source application is where users enter data; ' +
+        'a reporting portal shows the extracted data.</p></div>' +
+        '<button type="button" class="dmh-btn" data-act="add-app" data-write>+ Add application</button></div>' +
+        '<table class="dmh-table"><thead><tr><th>Application</th><th>Role</th><th>Screens</th><th></th></tr></thead><tbody>' +
+        model.apps(config()).map(function (a) {
+          return '<tr data-id="' + esc(a.id) + '"><td class="dmh-strong">' + esc(a.name) + ' <span class="dmh-muted dmh-mono">' + esc(a.id) + '</span></td>' +
+            '<td>' + esc(model.role(a.role).label) + '</td><td class="dmh-num">' + screensOf(a.id).length + '</td>' +
+            '<td class="dmh-actions"><button type="button" class="dmh-link" data-act="edit-app" data-write>Edit</button>' +
+            '<button type="button" class="dmh-link dmh-link-bad" data-act="delete-app" data-write>Delete</button></td></tr>';
+        }).join('') + '</tbody></table></div>' +
 
         '<div class="dmh-card" data-test="domains"><div class="dmh-card-head"><h2>Domains and reviewers</h2>' +
         '<button type="button" class="dmh-btn" data-act="add-domain" data-write>+ Add domain</button></div>' +
@@ -2100,6 +2238,7 @@
             '<button type="button" class="dmh-link dmh-link-bad" data-act="delete-job" data-write>Delete</button></td></tr>';
         }).join('') || '<tr><td colspan="5" class="dmh-empty">No jobs yet.</td></tr>') + '</tbody></table></div>';
 
+      if (route && route.id === 'apps') { main.querySelector('[data-test=apps]').scrollIntoView({ block: 'start' }); }
       var form = main.querySelector('[data-test=settings]');
       form.onsubmit = function (e) { e.preventDefault(); saveSettings(form); };
       main.onclick = function (e) {
@@ -2108,6 +2247,9 @@
         var act = b.getAttribute('data-act');
         var tr = b.closest('[data-id]');
         var id = tr && tr.getAttribute('data-id');
+        if (act === 'add-app') { editApp(null); }
+        if (act === 'edit-app') { editApp(model.app(config(), id)); }
+        if (act === 'delete-app') { deleteApp(model.app(config(), id)); }
         if (act === 'add-domain') { editDomain(null); }
         if (act === 'edit-domain') { editDomain(model.get(config(), 'domains', id)); }
         if (act === 'delete-domain') { remove('domains', model.get(config(), 'domains', id)); }
@@ -2157,7 +2299,7 @@
 
   function start(route) {
     var rec = route.id === 'new' ? null : model.get(mappings(), 'mappings', route.id);
-    var m = rec ? model.toWorking(rec, master()) : model.newMapping();
+    var m = rec ? model.toWorking(rec, master(), config()) : model.newMapping();
     state.wiz = {
       routeId: route.id, id: rec ? rec.id : null, base: rec, m: m,
       step: 1, reached: rec ? 5 : 1, dirty: false, savedAt: null, marking: null
@@ -2339,7 +2481,7 @@
     var mark = scr && scr.screenshot && fld
       ? '<button type="button" class="dmh-link" data-act="mark" data-i="' + i + '" data-test="mark" data-write>' + (fld.pin ? 'Move marker' : 'Place marker') + '</button>' : '';
     return '<div class="dmh-screenrow" data-row-i="' + i + '" data-test="screen-row"><div class="dmh-cols">' +
-      cell('<select name="' + p + 'app" data-rerender>' + model.APPS.map(function (a) { return opt(a.id, a.label, r.app); }).join('') + '</select>', p + 'app') +
+      cell('<select name="' + p + 'app" data-rerender>' + model.apps(config()).map(function (a) { return opt(a.id, a.name, r.app); }).join('') + '</select>', p + 'app') +
       cell('<select name="' + p + 'screen" data-rerender data-test="screen-select">' + opt('', 'Choose screen', r.screen) + list.map(function (s) {
         return opt(s.id, s.name + ' · ' + s.id, r.screen);
       }).join('') + '</select>', p + 'screen') +
@@ -2373,7 +2515,7 @@
   }
 
   function step4(m) {
-    return '<h2>4 · Screens &amp; navigation</h2><p class="dmh-hint">Each screen of Application A or the portal where users see this value, and the field on it.</p>' +
+    return '<h2>4 · Screens &amp; navigation</h2><p class="dmh-hint">Each screen where users see this value, in any application, and the field on it.</p>' +
       '<div data-test="screen-rows">' + ((m.screens || []).map(screenRow).join('') || '<p class="dmh-empty">No screen yet.</p>') + '</div>' +
       '<button type="button" class="dmh-btn" data-act="add-screen" data-test="add-screen">+ Add a screen</button>' + markerPanel(m);
   }
@@ -2434,7 +2576,7 @@
   }
 
   function step5(m) {
-    var checks = model.reviewChecks(model.toRecord(m, master()), ctx());
+    var checks = model.reviewChecks(model.toRecord(m, master(), config()), ctx());
     var comment = m.workflow === 'returned' && m.reviewComment
       ? '<div class="dmh-note dmh-note-bad" data-test="review-comment"><b>Returned by ' + esc(m.reviewComment.by || 'the reviewer') +
         (m.reviewComment.at ? ', ' + esc(ui.when(m.reviewComment.at)) : '') + ':</b> ' + esc(m.reviewComment.text) + '</div>' : '';
@@ -2457,7 +2599,7 @@
       ? 'It is waiting for review' + ((rec.reviewers || []).length ? ' by ' + rec.reviewers.join(', ') : '') + '. Withdraw it from My work to change it.'
       : 'Changing an approved mapping comes with the mapping page in a later increment.';
     return '<div class="dmh-page-head"><h1>' + esc(rec.id) + ' · ' + esc(rec.field) + ' <span class="dmh-badge" data-test="status">' + esc(st) + '</span></h1></div>' +
-      '<div class="dmh-card" data-test="read-only-mapping"><p class="dmh-note">' + esc(why) + '</p>' + summary(model.toWorking(rec, master())) + '</div>';
+      '<div class="dmh-card" data-test="read-only-mapping"><p class="dmh-note">' + esc(why) + '</p>' + summary(model.toWorking(rec, master(), config())) + '</div>';
   }
 
   function page(m) {
@@ -2543,7 +2685,7 @@
    */
   function persist(workflow, okText, tries) {
     var w = wiz();
-    var rec = model.toRecord(w.m, master());
+    var rec = model.toRecord(w.m, master(), config());
     var isNew = !w.id;
     rec.id = w.id || model.nextMappingId(mappings());
     rec.workflow = workflow;
@@ -2617,7 +2759,7 @@
   function submit() {
     var w = wiz();
     if (!validate(1, 5)) { return; }
-    var blocking = model.reviewChecks(model.toRecord(w.m, master()), ctx()).filter(function (c) { return c.level === 'error'; });
+    var blocking = model.reviewChecks(model.toRecord(w.m, master(), config()), ctx()).filter(function (c) { return c.level === 'error'; });
     if (blocking.length) {
       ui.toast('Fix the checks marked ✕ before you submit', true);
       return;
@@ -2815,7 +2957,7 @@
         if (act === 'add-join') { addRow('app', { table: '', column: '', usedAs: 'Join key', joinsTo: { table: '', column: '' } }); }
         if (act === 'add-filter') { addRow('app', { table: '', column: '', usedAs: 'Filter', condition: '' }); }
         if (act === 'add-ext') { addRow('ext', { table: '', column: '', rule: 'Direct copy', job: '' }); }
-        if (act === 'add-screen') { addRow('screens', { app: 'DWA_PORTAL', screen: '', field: '' }); }
+        if (act === 'add-screen') { addRow('screens', { app: model.defaultScreenApp(config()), screen: '', field: '' }); }
         if (act === 'drop-row') {
           m[b.getAttribute('data-list')].splice(i, 1);
           w.marking = null;
