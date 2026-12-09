@@ -1,0 +1,233 @@
+/*
+ * tests/test-model.js — TEST ONLY. Unit tests of dmh-model.js against the PRD
+ * (FR-1 to FR-5, FR-38, FR-41) and the acceptance criteria of US-01 to US-04 and US-28.
+ * Run: node tests/test-model.js
+ */
+'use strict';
+
+var path = require('path');
+var model = require(path.join(__dirname, '..', 'dmh-model.js'));
+
+var passed = 0;
+var failed = 0;
+
+function test(name, fn) {
+  try {
+    fn();
+    passed++;
+    console.log('PASS  ' + name);
+  } catch (e) {
+    failed++;
+    console.log('FAIL  ' + name + '\n      ' + e.message);
+  }
+}
+
+function eq(actual, expected, what) {
+  var a = JSON.stringify(actual);
+  var b = JSON.stringify(expected);
+  if (a !== b) { throw new Error((what ? what + ': ' : '') + 'expected ' + b + ', got ' + a); }
+}
+function ok(cond, what) { if (!cond) { throw new Error(what || 'expected true'); } }
+
+function doc(collections) { return { schema: 1, collections: collections || {} }; }
+
+/* A small master file and one mapping (MAP-009 of the design canvas). */
+var COMMITMENT = { id: 'T-APP-APP_A.COMMITMENT', rev: 1, layer: 'APP_DB', schema: 'APP_A', name: 'COMMITMENT',
+  columns: [{ id: 'C-AMOUNT', name: 'AMOUNT', type: 'DECIMAL(18,2)' }, { id: 'C-COMMITID', name: 'COMMITMENT_ID', type: 'NUMBER(12)', key: true }] };
+var CALL = { id: 'T-APP-APP_A.CAPITAL_CALL', rev: 1, layer: 'APP_DB', schema: 'APP_A', name: 'CAPITAL_CALL',
+  columns: [{ id: 'C-CALLED', name: 'CALLED_AMT', type: 'DECIMAL(18,2)' }, { id: 'C-CALLCID', name: 'COMMITMENT_ID', type: 'NUMBER(12)' },
+    { id: 'C-STATUS', name: 'STATUS', type: 'VARCHAR(20)' }] };
+var EXT = { id: 'T-EXT-EXT.COMMITMENT_FACT', rev: 1, layer: 'EXTRACT', schema: 'EXT', name: 'COMMITMENT_FACT', columns: [] };
+var MASTER = doc({
+  tables: [COMMITMENT, CALL, EXT],
+  screens: [{ id: 'DWA-COM-01', rev: 1, app: 'DWA_PORTAL', name: 'Commitment summary', navPath: ['Investors', 'Commitments'] }],
+  screenFields: [
+    { id: 'DWA-COM-01-F01', rev: 1, screen: 'DWA-COM-01', label: 'Investor', kind: 'Column', position: 1 },
+    { id: 'DWA-COM-01-F02', rev: 1, screen: 'DWA-COM-01', label: 'Unfunded amount', kind: 'Column', position: 2 },
+    { id: 'DWA-COM-01-F03', rev: 1, screen: 'DWA-COM-01', label: 'Row id', kind: 'Technical', position: 3 }
+  ]
+});
+var MAPS = doc({ mappings: [{
+  id: 'MAP-009', field: 'Unfunded commitment',
+  app: [{ table: COMMITMENT.id, column: 'C-AMOUNT', usedAs: 'Calc input' },
+    { table: CALL.id, column: 'C-CALLED', usedAs: 'Calc input' },
+    { table: CALL.id, column: 'C-CALLCID', usedAs: 'Join key', joinsTo: { table: COMMITMENT.id, column: 'C-COMMITID' } },
+    { table: CALL.id, column: 'C-STATUS', usedAs: 'Filter', condition: "<> 'CANCELLED'" }],
+  dwh: [], ext: [], portalFields: ['DWA-COM-01-F02']
+}] });
+
+/* ---------------- US-28 · record-level merge (FR-38) ---------------- */
+
+test('US-28 AC-1 Two people saving different records: both kept', function () {
+  var base = doc({ screens: [{ id: 'A', rev: 1, name: 'a' }, { id: 'B', rev: 1, name: 'b' }] });
+  var afterFirst = model.applyChanges(base, [{ coll: 'screens', id: 'A', op: 'put', record: { id: 'A', name: 'a2' }, baseRev: 1 }], 'Ann').doc;
+  var second = model.applyChanges(afterFirst, [{ coll: 'screens', id: 'B', op: 'put', record: { id: 'B', name: 'b2' }, baseRev: 1 }], 'Ben');
+  eq(second.conflicts.length, 0, 'no conflict');
+  eq(model.get(second.doc, 'screens', 'A').name, 'a2');
+  eq(model.get(second.doc, 'screens', 'B').name, 'b2');
+  eq(model.get(second.doc, 'screens', 'B').rev, 2, 'rev counts up');
+  eq(model.get(second.doc, 'screens', 'A').updatedBy, 'Ann');
+});
+
+test('US-28 AC-2 Two people changing the same record: the second gets a conflict and nothing is applied', function () {
+  var base = doc({ screens: [{ id: 'A', rev: 1, name: 'a' }] });
+  var first = model.applyChanges(base, [{ coll: 'screens', id: 'A', op: 'put', record: { id: 'A', name: 'Ann' }, baseRev: 1 }], 'Ann').doc;
+  var r = model.applyChanges(first, [{ coll: 'screens', id: 'A', op: 'put', record: { id: 'A', name: 'Ben' }, baseRev: 1 }], 'Ben');
+  eq(r.conflicts.length, 1);
+  eq(r.conflicts[0].theirs.name, 'Ann', 'their version is shown');
+  eq(model.get(r.doc, 'screens', 'A').name, 'Ann', 'mine not applied');
+});
+
+test('US-28 AC-2 Keep mine (force) overwrites; the same change by both is not a conflict', function () {
+  var cur = doc({ screens: [{ id: 'A', rev: 2, name: 'Ann' }] });
+  var r = model.applyChanges(cur, [{ coll: 'screens', id: 'A', op: 'put', record: { id: 'A', name: 'Ben' }, baseRev: 1, force: true }]);
+  var got = model.get(r.doc, 'screens', 'A');
+  eq([got.name, got.rev], ['Ben', 3]);
+  var same = model.applyChanges(cur, [{ coll: 'screens', id: 'A', op: 'put', record: { id: 'A', name: 'Ann' }, baseRev: 1 }]);
+  eq(same.conflicts.length, 0);
+});
+
+test('US-28 New record created twice with the same id is a conflict; deleting a deleted record is not', function () {
+  var cur = doc({ screens: [{ id: 'A', rev: 1, name: 'first' }] });
+  eq(model.applyChanges(cur, [{ coll: 'screens', id: 'A', op: 'put', record: { id: 'A', name: 'second' }, baseRev: 0 }]).conflicts.length, 1);
+  eq(model.applyChanges(doc(), [{ coll: 'screens', id: 'A', op: 'delete', baseRev: 1 }]).conflicts.length, 0);
+  ok(!model.applyChanges(cur, [{ coll: 'screens', id: 'A', op: 'delete', baseRev: 1 }]).doc.collections.screens.length, 'deleted');
+});
+
+test('US-28 applyChanges never changes its input', function () {
+  var base = doc({ screens: [{ id: 'A', rev: 1, name: 'a' }] });
+  var before = JSON.stringify(base);
+  model.applyChanges(base, [{ coll: 'screens', id: 'A', op: 'put', record: { id: 'A', name: 'x' }, baseRev: 1 }]);
+  eq(JSON.stringify(base), before);
+  eq(model.normalise(null), model.emptyDoc(), 'missing file reads as empty');
+});
+
+/* ---------------- US-01 · tables and columns ---------------- */
+
+test('US-01 AC-1 A table gets a stable ID from layer, schema and name', function () {
+  eq(model.tableId('APP_DB', 'app_a', 'Commitment'), 'T-APP-APP_A.COMMITMENT');
+  eq(model.tableId('EXTRACT', '', 'x'), 'T-EXT-X');
+  eq(model.checkTable(doc(), { id: 'T', layer: 'APP_DB', schema: 'APP_A', name: 'COMMITMENT', columns: [{ name: 'AMOUNT', type: 'DECIMAL(18,2)' }] }), {});
+});
+
+test('US-01 AC-2 The same table twice in a layer is refused; another layer is fine', function () {
+  var e = model.checkTable(MASTER, { id: 'new', layer: 'APP_DB', schema: 'app_a', name: 'commitment', columns: [] });
+  ok(/Already registered/.test(e.name), JSON.stringify(e));
+  eq(model.checkTable(MASTER, { id: 'new', layer: 'DWH', schema: 'APP_A', name: 'COMMITMENT', columns: [] }), {});
+});
+
+test('US-01 Column names unique in a table; names and data types checked', function () {
+  var e = model.checkTable(doc(), { id: 'T', layer: 'DWH', name: 'T1', columns: [{ name: 'A', type: 'DATE' }, { name: 'a', type: 'DATE' }, { name: '1X', type: 'DECIMEL(18,2)' }] });
+  ok(/twice/.test(e['columns.1.name']), 'duplicate');
+  ok(e['columns.2.name'] && /DECIMEL/.test(e['columns.2.type']), 'bad name and type');
+});
+
+test('US-01 Data types are recognised with size and scale', function () {
+  eq(model.parseType('decimal(18, 2)'), { base: 'DECIMAL', family: 'number', size: 18, scale: 2, text: 'DECIMAL(18, 2)' });
+  eq(model.parseType('VARCHAR2(50 CHAR)').size, 50);
+  eq(model.parseType('NVARCHAR(MAX)').size, Infinity);
+  eq(model.parseType('TIMESTAMP(6) WITH TIME ZONE').family, 'date');
+  eq(model.parseType('DECIMEL(18,2)'), null);
+  eq(model.parseType('DECIMAL(2,5)'), null, 'scale above precision');
+});
+
+test('US-01 AC-3/AC-4 Mappings use columns by ID, as value, join key or filter', function () {
+  eq(model.mappingsUsingColumn(MAPS, CALL.id, 'C-CALLCID').length, 1, 'join key');
+  eq(model.mappingsUsingColumn(MAPS, COMMITMENT.id, 'C-COMMITID').length, 1, 'other side of the join');
+  eq(model.mappingsUsingColumn(MAPS, CALL.id, 'C-STATUS').length, 1, 'filter');
+  eq(model.mappingsUsingColumn(MAPS, EXT.id, 'C-X').length, 0);
+  eq(model.mappingsUsingTable(MAPS, CALL.id).length, 1);
+  eq(model.mappingsUsingTable(MAPS, EXT.id).length, 0);
+});
+
+/* ---------------- US-02 / US-03 · screens and fields ---------------- */
+
+test('US-02 AC-2 Application, path, name and ID are required; no empty menu level', function () {
+  var e = model.checkScreen(doc(), { id: '', app: '', name: '', navPath: [] }, true);
+  eq(Object.keys(e).sort(), ['app', 'id', 'name', 'navPath']);
+  ok(model.checkScreen(doc(), { id: 'S1', app: 'APP_A', name: 'n', navPath: ['A', ' '] }, true).navPath, 'empty level');
+  eq(model.checkScreen(doc(), { id: 'APPA-INV-03', app: 'APP_A', name: 'Commitments tab', navPath: ['Investors', 'Investor profile', 'Commitments'] }, true), {});
+});
+
+test('US-02 AC-3 A screen ID can be registered once (case ignored)', function () {
+  ok(/already registered/.test(model.checkScreen(MASTER, { id: 'dwa-com-01', app: 'APP_A', name: 'n', navPath: ['a'] }, true).id));
+  eq(model.checkScreen(MASTER, { id: 'DWA-COM-01', app: 'DWA_PORTAL', name: 'n', navPath: ['a'] }, false), {}, 'editing itself');
+  ok(model.checkScreen(doc(), { id: 'has space', app: 'APP_A', name: 'n', navPath: ['a'] }, true).id, 'no spaces');
+});
+
+test('US-02 AC-4 Screenshot: PNG or JPG up to 2 MB', function () {
+  eq(model.checkImage({ type: 'image/png', size: 1024 }), null);
+  eq(model.checkImage({ type: 'image/jpeg', size: 2 * 1024 * 1024 }), null);
+  eq(model.checkImage({ type: 'image/png', size: 3 * 1024 * 1024 }), 'PNG or JPG up to 2 MB');
+  eq(model.checkImage({ type: 'application/pdf', size: 10 }), 'PNG or JPG up to 2 MB');
+  eq(model.screenshotName('APPA-INV-03', 'image/jpeg'), 'dmh-scr-APPA-INV-03.jpg');
+});
+
+test('US-03 AC-1 Fields get the next number and an ID per screen; labels unique per screen', function () {
+  eq(model.fieldId(MASTER, 'DWA-COM-01'), 'DWA-COM-01-F04');
+  eq(model.nextPosition(MASTER, 'DWA-COM-01'), 4);
+  eq(model.fieldId(MASTER, 'NEW'), 'NEW-F01');
+  ok(model.checkField(MASTER, { screen: 'DWA-COM-01', label: 'investor', kind: 'Column' }).label, 'duplicate label');
+  eq(model.checkField(MASTER, { screen: 'OTHER', label: 'Investor', kind: 'Column' }), {});
+  ok(model.checkField(MASTER, { screen: 'X', label: 'a', kind: 'Button' }).kind, 'unknown kind');
+});
+
+test('US-03 AC-3 Technical fields are listed but not counted; "n fields · m not mapped"', function () {
+  eq(model.fieldsOf(MASTER, 'DWA-COM-01').length, 3);
+  eq(model.screenCounts(MASTER, MAPS, 'DWA-COM-01'), { fields: 2, notMapped: 1 });
+});
+
+test('US-03 AC-4 A field used by a mapping is found', function () {
+  eq(model.mappingsUsingField(MAPS, 'DWA-COM-01-F02').map(function (m) { return m.id; }), ['MAP-009']);
+  eq(model.mappingsUsingField(MAPS, 'DWA-COM-01-F01').length, 0);
+});
+
+/* ---------------- US-04 · admin settings ---------------- */
+
+var CONFIG = doc({
+  settings: [{ id: 'main', rev: 1, admins: ['Shripathi Raman'], governance: ['Data Governance', 'Gov Two'], syncMinutes: 5 }],
+  domains: [{ id: 'D-INV', rev: 1, name: 'Investor', owner: 'A. Rossi', reviewers: ['A. Rossi', 'J. Weber'] },
+    { id: 'D-VAL', rev: 1, name: 'Valuation', owner: 'M. Lee', reviewers: ['M. Lee'] }],
+  jobs: [{ id: 'J1', rev: 1, name: 'JOB_EXT_INV_SNAP', schedule: { type: 'daily', times: ['07:00'], days: [1, 2, 3, 4, 5] }, loads: ['T-EXT-EXT.INVESTOR_SNAP'] },
+    { id: 'J2', rev: 1, name: 'JOB_EXT_COMMIT', schedule: { type: 'daily', times: ['06:00'], days: [1, 2, 3, 4, 5] }, loads: [EXT.id] }]
+});
+
+test('US-04 AC-1 Reviewers of a domain are its reviewers, minus the submitter', function () {
+  eq(model.reviewersFor(CONFIG, 'D-INV', 'Priya'), { reviewers: ['A. Rossi', 'J. Weber'], via: 'domain' });
+  eq(model.reviewersFor(CONFIG, 'D-INV', 'a. rossi'), { reviewers: ['J. Weber'], via: 'domain' });
+});
+
+test('US-04 AC-2 A domain\'s only reviewer submitting goes to data governance', function () {
+  eq(model.reviewersFor(CONFIG, 'D-VAL', 'M. Lee'), { reviewers: ['Data Governance', 'Gov Two'], via: 'governance' });
+});
+
+test('US-04 AC-3 Jobs that load the target table are offered first', function () {
+  eq(model.jobsFor(CONFIG, EXT.id).map(function (j) { return j.name; }), ['JOB_EXT_COMMIT', 'JOB_EXT_INV_SNAP']);
+  eq(model.scheduleText(CONFIG.collections.jobs[1].schedule), '06:00 Mon-Fri');
+  eq(model.scheduleText({ type: 'interval', minutes: 15 }), 'every 15 min');
+});
+
+test('US-04 AC-4 Sync interval defaults to 5 and follows the setting', function () {
+  eq(model.settings(doc()).syncMinutes, 5);
+  var c = doc({ settings: [{ id: 'main', rev: 2, syncMinutes: 10 }] });
+  eq(model.settings(c).syncMinutes, 10);
+});
+
+test('US-04 AC-5 Admins: named admins only; nobody named yet = everyone who may edit', function () {
+  ok(model.isAdmin(CONFIG, 'shripathi raman'));
+  ok(!model.isAdmin(CONFIG, 'Priya'));
+  ok(model.isAdmin(doc(), 'Priya'), 'bootstrap');
+});
+
+test('US-04 Domain and job checks', function () {
+  ok(/exists/.test(model.checkDomain(CONFIG, { name: 'investor', owner: 'x', reviewers: ['y'] }).name));
+  ok(model.checkDomain(CONFIG, { name: 'Fund', owner: '', reviewers: [] }).reviewers);
+  eq(model.checkDomain(CONFIG, { name: 'Fund', owner: 'x', reviewers: ['y'] }), {});
+  ok(model.checkJob(CONFIG, { name: 'J', schedule: { type: 'daily', times: ['6:00'], days: [1] }, loads: ['t'] }).schedule, 'hh:mm');
+  ok(model.checkJob(CONFIG, { name: 'J', schedule: { type: 'daily', times: ['06:00'], days: [] }, loads: ['t'] }).schedule, 'days');
+  ok(model.checkJob(CONFIG, { name: 'J', schedule: { type: 'none' }, loads: [] }).loads, 'loads');
+  eq(model.checkJob(CONFIG, { name: 'J', schedule: { type: 'none' }, loads: ['t'] }), {}, 'schedule may be unknown');
+});
+
+console.log('\n' + passed + ' passed, ' + failed + ' failed');
+process.exit(failed ? 1 : 0);

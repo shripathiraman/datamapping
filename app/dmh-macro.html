@@ -1,0 +1,168 @@
+<!--
+  dmh-macro.html — Data Mapping Hub · HTML macro body for the hub page
+
+  Paste this into the HTML macro on the hub page ("Data Mapping Hub").
+  The hub's data files (dmh-config.json, dmh-master.json, dmh-mappings.json)
+  and screenshots are always attachments of THIS page.
+
+  SETTINGS: edit only the dmh-settings block just below.
+    page         "" = this page holds the hub's files (dmh-hub.css and
+                 dmh-hub.js). Otherwise the page that holds them: its
+                 id "123456", or its address ".../pages/viewpage.action?pageId=123456",
+                 ".../pages/123456/Title" or ".../display/SPACE/Title"
+    jiraServer   reserved for the CR lookup (PRD FR-36): "" = the default Jira link
+  Keep the quotes and commas, and no comma after the last item.
+-->
+<script type="application/json" id="dmh-settings">
+{
+  "page": "",
+  "jiraServer": ""
+}
+</script>
+<div id="dmh-root"></div>
+<script>
+  (function () {
+    'use strict';
+    /* Loader, built the way the Release Impact admin macro is:
+       1. read and check the settings block,
+       2. work out which page holds the files,
+       3. stamp each file's address with its attachment version, so a replaced
+          file is not served from the browser cache,
+       4. load the files in order; if one fails, say why (missing, or refused
+          by Confluence as code). */
+
+    var root = document.getElementById('dmh-root');
+
+    function esc(v) {
+      return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+    function fail(lines) {
+      root.innerHTML = '<div data-test="load-error" style="margin:16px 0;padding:14px 18px;border:1px solid #fda29b;background:#fef3f2;' +
+        'color:#912018;border-radius:10px;font:13px/1.6 Arial,sans-serif"><b>Data Mapping Hub could not start.</b><br>' +
+        lines.map(function (l) { return '<span style="font-family:monospace">' + l + '</span>'; }).join('<br>') + '</div>';
+    }
+    function meta(name) {
+      var m = document.querySelector('meta[name="' + name + '"]');
+      return m ? m.getAttribute('content') || '' : '';
+    }
+
+    /* ---- 1. Read the settings block ---- */
+    var cfg = {};
+    var el = document.getElementById('dmh-settings');
+    if (el) {
+      try { cfg = JSON.parse(el.textContent || '{}') || {}; } catch (e) {
+        fail(['The settings block (dmh-settings) at the top of the macro is not valid JSON.', esc(e.message),
+          'Check for a missing comma or quote, or a comma after the last item.']);
+        return;
+      }
+    }
+    window.DMH = window.DMH || {};
+    window.DMH.settings = { jiraServer: String(cfg.jiraServer || '').trim() };
+
+    /* The two hub files attached to the files page (PRD File Structure).
+       dmh-hub.js is built by build.py from the source files. */
+    var FILES = [
+      'dmh-hub.css',
+      'dmh-hub.js'
+    ];
+
+    var CTX = meta('ajs-context-path');
+    var HOST = meta('ajs-page-id');
+
+    /* ---- 2. Which page holds the files ---- */
+    function parsePage(raw) {
+      raw = String(raw || '').trim();
+      if (!raw) { return { id: null }; }
+      if (/^\d+$/.test(raw)) { return { id: raw }; }
+      var m = raw.match(/[?&]pageId=(\d+)/);
+      if (m) { return { id: m[1] }; }
+      m = raw.match(/\/pages\/(\d+)(?:[\/?#]|$)/);
+      if (m) { return { id: m[1] }; }
+      m = raw.match(/\/display\/([^\/?#]+)\/([^\/?#]+)/);
+      if (m) { return { space: decodeURIComponent(m[1]), title: decodeURIComponent(m[2].replace(/\+/g, ' ')) }; }
+      return { bad: true };
+    }
+    function resolvePage(raw) {
+      var p = parsePage(raw);
+      if (p.bad) { return Promise.reject(new Error('page is not a page id or a Confluence page address: ' + raw)); }
+      if (p.id || !p.space) { return Promise.resolve(p.id || HOST); }
+      return fetch(CTX + '/rest/api/content?spaceKey=' + encodeURIComponent(p.space) + '&title=' + encodeURIComponent(p.title) + '&limit=1',
+        { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' })
+        .then(function (r) { if (!r.ok) { throw new Error('page lookup failed (HTTP ' + r.status + ')'); } return r.json(); })
+        .then(function (b) {
+          if (b && b.results && b.results[0]) { return String(b.results[0].id); }
+          throw new Error('no page titled "' + p.title + '" in space ' + p.space);
+        });
+    }
+
+    var PID = null, VER = {}, BASE = window.DMH_BASE_URL || null;   // DMH_BASE_URL: test pages and the dummy only
+    window.DMH.loader = { urls: [] };
+    function url(name) {
+      if (BASE) { return BASE + name; }
+      return CTX + '/download/attachments/' + PID + '/' + encodeURIComponent(name) + '?api=v2' + (VER[name] ? '&v=' + VER[name] : '');
+    }
+
+    /* ---- 4. Why a file did not load: the headers Confluence returned ---- */
+    function explain(name) {
+      var u = url(name);
+      return fetch(u, { method: 'HEAD', credentials: 'same-origin', cache: 'no-store' }).then(function (r) {
+        return { status: r.status, type: r.headers.get('content-type') || '(none)', sniff: r.headers.get('x-content-type-options') || '(none)' };
+      }, function (e) {
+        return { status: 0, type: '(request failed: ' + e + ')', sniff: '(none)' };
+      }).then(function (i) {
+        var why = i.status === 404 ? 'The file is not attached to page ' + esc(PID) + ' under that name - attach it, or check "page" in the settings block.'
+          : i.status === 401 || i.status === 403 ? 'You may not view the attachments of page ' + esc(PID) + '.'
+          : 'Confluence sent the file but the browser refused it: with this Content-Type and nosniff, this Confluence will not serve attachments as code. Ask your Confluence admin.';
+        fail([esc(name) + ' was NOT loaded.',
+          '&nbsp;&nbsp;URL: ' + esc(u),
+          '&nbsp;&nbsp;HTTP ' + i.status + ' | Content-Type: ' + esc(i.type) + ' | X-Content-Type-Options: ' + esc(i.sniff),
+          '', why]);
+      });
+    }
+
+    /* Load one file after the other so scripts run in the listed order. */
+    function load(i) {
+      if (i >= FILES.length) {
+        window.DMH.app.start(root);
+        return;
+      }
+      var name = FILES[i];
+      var u = url(name);
+      window.DMH.loader.urls.push(u);
+      var tag;
+      if (/\.css$/.test(name)) {
+        tag = document.createElement('link');
+        tag.rel = 'stylesheet';
+        tag.href = u;
+      } else {
+        tag = document.createElement('script');
+        tag.src = u;
+      }
+      tag.onload = function () { load(i + 1); };
+      tag.onerror = function () { explain(name); };
+      document.head.appendChild(tag);
+    }
+
+    resolvePage(cfg.page).then(function (pid) {
+      PID = pid;
+      if (!PID && !BASE) {
+        fail(['No Confluence page id found.', 'This macro has to run inside a Confluence page, or the settings block must name a page.']);
+        return;
+      }
+      if (BASE) { load(0); return; }
+      /* ---- 3. Attachment versions, so a replaced file is fetched fresh ---- */
+      fetch(CTX + '/rest/api/content/' + PID + '/child/attachment?expand=version&limit=100',
+        { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (b) {
+          if (b && b.results) {
+            b.results.forEach(function (a) { if (a && a.title && a.version) { VER[a.title] = a.version.number; } });
+          }
+        }, function () { /* no versions: load without them */ })
+        .then(function () { load(0); });
+    }, function (e) {
+      fail(['Could not work out which page holds the hub files.', esc(e.message),
+        'Use the page id (the number in ...pageId=12345) in the settings block.']);
+    });
+  }());
+</script>

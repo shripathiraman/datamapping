@@ -1,0 +1,173 @@
+/*
+ * dmh-hub.css — Data Mapping Hub · all styles
+ *
+ * Scoped as the Sprint Capacity Planner's styles are: every rule starts with the
+ * hub's root ID, #dmh-root, so nothing leaks into the Confluence page and the
+ * page's own rules do not reach the hub. The dialog lives inside the root too.
+ * Layer colours follow the design canvas: App A screen, App DB, DWH,
+ * Extraction, Portal screen.
+ */
+
+/* Reset: every element inside the hub first drops the styles the Confluence
+   page gives it, then only the rules below apply. Must stay the first rule. */
+#dmh-root.dmh, #dmh-root.dmh *:where(:not(svg, svg *)), #dmh-root.dmh *::before, #dmh-root.dmh *::after { all: revert; box-sizing: border-box; }
+/* The Confluence page's fonts never reach the hub. */
+#dmh-root.dmh *:where(:not(svg, svg *)) { font-family: inherit !important; }
+
+#dmh-root.dmh {
+  --dmh-bg: #f5f6f8;
+  --dmh-card: #ffffff;
+  --dmh-line: #e4e7ec;
+  --dmh-text: #101828;
+  --dmh-muted: #667085;
+  --dmh-primary: #1d4ed8;
+  --dmh-primary-dark: #1e40af;
+  --dmh-ok: #166534;
+  --dmh-ok-bg: #e3f4e8;
+  --dmh-warn: #854d0e;
+  --dmh-warn-bg: #fef3c7;
+  --dmh-bad: #b42318;
+  --dmh-bad-bg: #fde4e1;
+  --dmh-l-appscreen: #7c3aed;
+  --dmh-l-appdb: #0e7490;
+  --dmh-l-dwh: #1d4ed8;
+  --dmh-l-ext: #b45309;
+  --dmh-l-portal: #15803d;
+  display: block;
+  font-family: Inter, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--dmh-text);
+  background: var(--dmh-bg);
+  border-radius: 8px;
+  min-height: 480px;
+}
+#dmh-root.dmh h1, #dmh-root.dmh h2, #dmh-root.dmh h3, #dmh-root.dmh p { margin: 0; }
+#dmh-root.dmh h1 { font-size: 22px; font-weight: 700; }
+#dmh-root.dmh h2 { font-size: 17px; font-weight: 650; }
+#dmh-root.dmh h3 { font-size: 14px; font-weight: 650; margin: 0 0 8px; }
+#dmh-root.dmh a { color: var(--dmh-primary); text-decoration: none; }
+#dmh-root.dmh :where(button, input, select, textarea) { font: inherit; color: inherit; }
+#dmh-root.dmh [hidden] { display: none !important; }
+#dmh-root .dmh-loading, #dmh-root .dmh-loaderror { padding: 32px; color: var(--dmh-muted); }
+#dmh-root .dmh-loaderror { color: var(--dmh-bad); }
+
+/* ---- Frame ---- */
+#dmh-root .dmh-top { display: flex; align-items: center; gap: 16px; padding: 10px 20px; background: #fff; border-bottom: 1px solid var(--dmh-line); border-radius: 8px 8px 0 0; flex-wrap: wrap; }
+#dmh-root .dmh-brand { font-weight: 700; font-size: 15px; white-space: nowrap; }
+#dmh-root .dmh-navs { display: flex; gap: 2px; flex-wrap: wrap; flex: 1; }
+#dmh-root .dmh-nav { padding: 6px 10px; border-radius: 6px; color: var(--dmh-text); white-space: nowrap; }
+#dmh-root a.dmh-nav:hover { background: var(--dmh-bg); }
+#dmh-root .dmh-nav-on { background: #e8eefc; color: var(--dmh-primary-dark); font-weight: 600; }
+#dmh-root .dmh-nav-off { color: #98a2b3; cursor: default; }
+#dmh-root .dmh-top-actions { display: flex; gap: 8px; }
+#dmh-root .dmh-readonly { padding: 8px 20px; background: var(--dmh-warn-bg); color: var(--dmh-warn); border-bottom: 1px solid #fcd34d; }
+#dmh-root .dmh-main { padding: 20px; }
+#dmh-root .dmh-page-head { margin-bottom: 16px; }
+#dmh-root .dmh-page-head p { color: var(--dmh-muted); margin-top: 4px; }
+
+/* ---- Layout ---- */
+#dmh-root .dmh-split { display: grid; grid-template-columns: minmax(240px, 300px) 1fr; gap: 16px; align-items: start; }
+#dmh-root .dmh-side { background: #fff; border: 1px solid var(--dmh-line); border-radius: 8px; padding: 12px; }
+#dmh-root .dmh-detail { min-width: 0; }
+#dmh-root .dmh-two { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(320px, 1fr); gap: 20px; margin-top: 16px; }
+#dmh-root .dmh-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 900px) {
+  #dmh-root .dmh-split, #dmh-root .dmh-two, #dmh-root .dmh-cols { grid-template-columns: 1fr; }
+}
+#dmh-root .dmh-card { background: var(--dmh-card); border: 1px solid var(--dmh-line); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+#dmh-root .dmh-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
+#dmh-root .dmh-head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+#dmh-root .dmh-placeholder { background: #fff; border: 1px dashed var(--dmh-line); border-radius: 8px; padding: 24px; }
+#dmh-root .dmh-placeholder p { color: var(--dmh-muted); margin-top: 8px; }
+#dmh-root .dmh-note { background: #eef4ff; border: 1px solid #c7d7fe; color: #1e3a8a; border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; }
+#dmh-root .dmh-eyebrow { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--dmh-muted); }
+
+/* ---- Lists and tabs ---- */
+#dmh-root .dmh-tabs { display: flex; gap: 4px; margin-bottom: 8px; flex-wrap: wrap; }
+#dmh-root .dmh-tab { border: 1px solid var(--dmh-line); background: #fff; border-radius: 6px; padding: 5px 9px; cursor: pointer; }
+#dmh-root .dmh-tab-on { background: var(--dmh-primary); border-color: var(--dmh-primary); color: #fff; }
+#dmh-root .dmh-count { opacity: .75; font-size: 12px; }
+#dmh-root .dmh-filter { width: 100%; padding: 6px 8px; border: 1px solid var(--dmh-line); border-radius: 6px; margin-bottom: 8px; }
+#dmh-root .dmh-list { list-style: none; margin: 0 0 10px; padding: 0; max-height: 520px; overflow: auto; }
+#dmh-root .dmh-list li a { display: flex; flex-direction: column; padding: 8px; border-radius: 6px; color: var(--dmh-text); }
+#dmh-root .dmh-list li a:hover { background: var(--dmh-bg); }
+#dmh-root .dmh-list li a.dmh-sel { background: #e8eefc; }
+#dmh-root .dmh-empty { color: var(--dmh-muted); padding: 8px; }
+
+/* ---- Tables ---- */
+#dmh-root .dmh-table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
+#dmh-root .dmh-table th { text-align: left; font-weight: 600; color: var(--dmh-muted); font-size: 12px; border-bottom: 1px solid var(--dmh-line); padding: 6px 8px; }
+#dmh-root .dmh-table td { border-bottom: 1px solid var(--dmh-line); padding: 7px 8px; vertical-align: top; }
+#dmh-root .dmh-table tr.dmh-sel td { background: #fff7e6; }
+#dmh-root .dmh-table tr.dmh-retired td { color: var(--dmh-muted); text-decoration: line-through; }
+#dmh-root .dmh-table tr.dmh-retired td:nth-child(n+5) { text-decoration: none; }
+#dmh-root .dmh-actions { white-space: nowrap; text-align: right; }
+#dmh-root .dmh-num { text-align: right; font-variant-numeric: tabular-nums; width: 32px; }
+
+/* ---- Text bits ---- */
+#dmh-root .dmh-muted { color: var(--dmh-muted); }
+#dmh-root .dmh-strong { font-weight: 600; }
+#dmh-root .dmh-mono { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace !important; font-size: 13px; }
+#dmh-root .dmh-warn-text { color: var(--dmh-warn); }
+#dmh-root .dmh-badge { display: inline-block; font-size: 12px; padding: 1px 7px; border-radius: 999px; background: #f2f4f7; color: #344054; white-space: nowrap; }
+#dmh-root .dmh-badge-ok { background: var(--dmh-ok-bg); color: var(--dmh-ok); }
+#dmh-root .dmh-badge-warn { background: var(--dmh-warn-bg); color: var(--dmh-warn); }
+#dmh-root .dmh-badge-bad { background: var(--dmh-bad-bg); color: var(--dmh-bad); }
+#dmh-root .dmh-crumbs { color: var(--dmh-muted); margin: 2px 0; }
+#dmh-root .dmh-sep { margin: 0 6px; color: #98a2b3; }
+
+/* ---- Buttons ---- */
+#dmh-root .dmh-btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #d0d5dd; background: #fff; color: var(--dmh-text); border-radius: 6px; padding: 6px 12px; cursor: pointer; font-weight: 500; white-space: nowrap; }
+#dmh-root .dmh-btn:hover { background: #f9fafb; }
+#dmh-root .dmh-btn:disabled, #dmh-root .dmh-btn[disabled] { opacity: .5; cursor: not-allowed; }
+#dmh-root .dmh-primary { background: var(--dmh-primary); border-color: var(--dmh-primary); color: #fff; }
+#dmh-root .dmh-primary:hover { background: var(--dmh-primary-dark); }
+#dmh-root .dmh-danger { color: var(--dmh-bad); border-color: #fda29b; }
+#dmh-root .dmh-block { width: 100%; justify-content: center; }
+#dmh-root .dmh-link { border: 0; background: none; color: var(--dmh-primary); cursor: pointer; padding: 0 0 0 10px; }
+#dmh-root .dmh-link:disabled { color: #98a2b3; cursor: not-allowed; }
+#dmh-root .dmh-link-bad { color: var(--dmh-bad); }
+#dmh-root .dmh-file { position: relative; overflow: hidden; }
+#dmh-root .dmh-file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+
+/* ---- Forms ---- */
+#dmh-root .dmh-form .dmh-row, #dmh-root .dmh-row { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+#dmh-root .dmh-label { font-weight: 600; font-size: 13px; }
+#dmh-root .dmh-hint { color: var(--dmh-muted); font-size: 12px; }
+#dmh-root .dmh-err { color: var(--dmh-bad); font-size: 12px; }
+#dmh-root .dmh-err:empty { display: none; }
+#dmh-root.dmh input:not([type=checkbox]):not([type=radio]):not([type=file]), #dmh-root.dmh select, #dmh-root.dmh textarea { border: 1px solid #d0d5dd; border-radius: 6px; padding: 6px 8px; background: #fff; min-width: 0; }
+#dmh-root .dmh-invalid { border-color: var(--dmh-bad) !important; background: #fffbfa !important; }
+#dmh-root .dmh-narrow { width: 110px; }
+#dmh-root .dmh-inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+#dmh-root .dmh-inline input:not([type=checkbox]) { flex: 1; }
+#dmh-root .dmh-addfield { margin-top: 8px; }
+#dmh-root .dmh-check, #dmh-root .dmh-choice { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
+#dmh-root .dmh-sub { margin: 0 0 8px 24px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+#dmh-root .dmh-day { display: inline-flex; gap: 3px; align-items: center; }
+#dmh-root .dmh-form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+#dmh-root .dmh-form-sum { background: var(--dmh-bad-bg); color: var(--dmh-bad); border-radius: 6px; padding: 8px 12px; margin: 8px 0 12px; }
+#dmh-root .dmh-path { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 30px; margin-bottom: 6px; }
+#dmh-root .dmh-chip { display: inline-flex; align-items: center; gap: 4px; background: #eef4ff; color: #1e3a8a; border-radius: 999px; padding: 2px 4px 2px 10px; }
+#dmh-root .dmh-chip-x { border: 0; background: none; cursor: pointer; color: inherit; font-size: 15px; line-height: 1; }
+#dmh-root .dmh-drop { display: block; border: 1.5px dashed #d0d5dd; border-radius: 8px; padding: 18px; text-align: center; color: var(--dmh-muted); cursor: pointer; position: relative; }
+#dmh-root .dmh-drop input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+
+/* ---- Screenshot and markers ---- */
+#dmh-root .dmh-shot { position: relative; display: inline-block; max-width: 100%; border: 1px solid var(--dmh-line); border-radius: 6px; overflow: hidden; line-height: 0; }
+#dmh-root .dmh-shot img { max-width: 100%; display: block; }
+#dmh-root .dmh-marking img { cursor: crosshair; outline: 3px solid #f59e0b; }
+#dmh-root .dmh-shot-empty { border: 1px dashed var(--dmh-line); border-radius: 6px; padding: 40px; text-align: center; color: var(--dmh-muted); }
+#dmh-root .dmh-pin { position: absolute; transform: translate(-50%, -50%); width: 22px; height: 22px; border-radius: 50%; background: #f59e0b; color: #fff; font-size: 12px; font-weight: 700; line-height: 22px; text-align: center; box-shadow: 0 0 0 2px #fff; pointer-events: none; }
+
+/* ---- Dialog and toast ---- */
+#dmh-root .dmh-dialog { border: 0; border-radius: 10px; padding: 0; max-width: 640px; width: calc(100% - 40px); box-shadow: 0 20px 50px rgba(16, 24, 40, .25); color: var(--dmh-text); }
+#dmh-root .dmh-dialog::backdrop { background: rgba(16, 24, 40, .45); }
+#dmh-root .dmh-dialog-form { padding: 20px; }
+#dmh-root .dmh-dialog-body { margin: 12px 0 16px; max-height: 60vh; overflow: auto; }
+#dmh-root .dmh-dialog-body p { margin-bottom: 8px; }
+#dmh-root .dmh-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+#dmh-root .dmh-conflict { border: 1px solid var(--dmh-line); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+#dmh-root .dmh-toast { position: fixed; right: 24px; bottom: 24px; z-index: 10000; background: #101828; color: #fff; padding: 10px 16px; border-radius: 8px; box-shadow: 0 10px 30px rgba(16, 24, 40, .3); max-width: 420px; }
+#dmh-root .dmh-toast-bad { background: var(--dmh-bad); }
