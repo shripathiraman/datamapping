@@ -135,7 +135,7 @@
         (m.description ? '<p>' + esc(m.description) + '</p>' : '') +
         (m.cr ? '<p class="dmh-muted">' + esc(m.cr) + (m.targetRelease ? ' · target ' + esc(m.targetRelease) : '') + '</p>' : '') + '</div>' +
         '<div class="dmh-head-actions">' + editBtn +
-        '<button type="button" class="dmh-btn" disabled title="Impact analysis comes in a later increment" data-test="see-impact">See impact</button>' +
+        '<a class="dmh-btn" href="' + ui.href('impact', m.id) + '" data-test="see-impact">See impact</a>' +
         '<button type="button" class="dmh-btn" data-act="copy" data-test="copy-link">Copy link</button></div></div>' + bar +
         '<div class="dmh-card"><h2>End-to-end lineage</h2><p class="dmh-muted" data-test="summary">' + esc(lin.summary) + '</p>' +
         '<div class="dmh-lineage" data-test="lineage">' + cols + '</div></div>' +

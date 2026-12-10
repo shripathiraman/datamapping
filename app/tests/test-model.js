@@ -474,5 +474,37 @@ test('Return needs a comment and keeps the live version; withdraw and discard', 
   eq(model.withdraw(fresh).workflow, 'draft', 'a new mapping is withdrawn on the record');
 });
 
+test('FR-21 to FR-24 Impact: join key found and marked, direction, change type keeps the same mappings', function () {
+  var objs = model.impactObjects(WM, CONFIG);
+  var start = model.matchObjects('CAPITAL_CALL.COMMITMENT_ID', objs);
+  eq(start.length, 1, 'TABLE.COLUMN matched');
+  var r = model.impact(MAPS, WM, CONFIG, { objects: start, change: 'type' });
+  eq(r.direction, 'Downstream');
+  eq(r.rows.map(function (x) { return x.m.id; }), ['MAP-009']);
+  eq(r.rows[0].via[0].how, 'via join key');
+  var r2 = model.impact(MAPS, WM, CONFIG, { objects: start, change: 'rename' });
+  eq(r2.rows.length, r.rows.length, 'same mappings for another type of change');
+  ok(r2.change.verb !== r.change.verb, 'other wording');
+  eq(model.matchObjects('NO_SUCH.COLUMN', objs).length, 0);
+  var none = model.impact(MAPS, WM, CONFIG, { objects: model.matchObjects('COMMITMENT.CURRENCY', objs).slice(0, 1) });
+  ok(none.nothing || none.rows.length === 0, 'nothing depends on an unused column');
+  var scr = objs.filter(function (o) { return o.kind === 'screen' && o.screen === 'DWA-COM-01'; });
+  eq(model.impactDirection(scr), 'Upstream');
+});
+
+test('US-20 Impact: a new type on the start column is compared with the next layer; checklist CSV', function () {
+  var objs = model.impactObjects(WM, CONFIG);
+  var m = model.clone(MAPS.collections.mappings[0]);
+  m.app = [{ table: CALL.id, column: 'C-CALLED', usedAs: 'Value shown' }];
+  m.dwh = [{ table: DWHT.id, column: DWHT.columns[0].id, transform: 'Direct copy' }];
+  var maps = doc({ mappings: [m] });
+  var start = objs.filter(function (o) { return o.kind === 'column' && o.table === CALL.id && o.column === 'C-CALLED'; });
+  var r = model.impact(maps, WM, CONFIG, { objects: start, change: 'type', newType: 'VARCHAR(5)' });
+  ok(r.rows[0].dev[0].changing, 'start column marked');
+  ok(/different kinds of data/.test(r.rows[0].dev[0].mismatch), r.rows[0].dev[0].mismatch);
+  eq(r.mismatchCount, 1);
+  ok(/^What,Name,Why,Done\r\n/.test(model.checklistCsv(r)), 'CSV header');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

@@ -273,3 +273,19 @@
 #dmh-root .dmh-diff td { width: 39%; }
 #dmh-root .dmh-diff tr.dmh-changed td[data-test=proposed] { background: var(--dmh-warn-bg); font-weight: 600; }
 #dmh-root .dmh-diff tr.dmh-changed td[data-test=current] { color: var(--dmh-muted); text-decoration: line-through; }
+
+/* Impact analysis (FR-21 to FR-24) */
+#dmh-root .dmh-impact-grid { display: grid; grid-template-columns: 2fr 1fr; gap: 24px; }
+#dmh-root .dmh-impact-grid input, #dmh-root .dmh-impact-grid select { width: 100%; box-sizing: border-box; }
+#dmh-root .dmh-impact-grid .dmh-inline input { width: auto; }
+#dmh-root .dmh-impact-grid .dmh-label { display: block; margin: 0 0 4px; }
+#dmh-root .dmh-impact-grid .dmh-label + select, #dmh-root .dmh-impact-grid select + .dmh-label { margin-bottom: 10px; }
+#dmh-root .dmh-impact-grid details { margin-top: 10px; }
+#dmh-root .dmh-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+#dmh-root .dmh-plain { list-style: none; margin: 0; padding: 0; }
+#dmh-root .dmh-plain li { padding: 2px 0; }
+#dmh-root tr.dmh-mismatch td { background: var(--dmh-bad-bg); }
+#dmh-root tr.dmh-changing td:nth-child(2) { font-weight: 700; }
+@media (max-width: 1100px) { #dmh-root .dmh-impact-grid { grid-template-columns: 1fr; } }
+#dmh-root .dmh-impact-views { margin: 14px 0 12px; }
+#dmh-root [data-test=view] h3 { margin-top: 18px; }

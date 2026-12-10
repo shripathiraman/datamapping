@@ -178,7 +178,7 @@ def _(app):
     check(url.endswith("#dmh:mapping/MAP-009"), url)
     other = app.second(hash="#dmh:mapping/MAP-009")
     check("Unfunded commitment" in other.text("[data-test=mapping-head]"), "the link opens it directly")
-    check(app.page.is_disabled("[data-test=see-impact]"), "impact analysis is a later increment")
+    check(app.page.get_attribute("[data-test=see-impact]", "href") == "#dmh:impact/MAP-009", "See impact opens impact analysis for this mapping")
     check(app.text("[data-test=edit]") == "Change mapping", "approved: Edit starts a change that waits for review")
 
 
