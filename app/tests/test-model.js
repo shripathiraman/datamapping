@@ -623,7 +623,8 @@ test('FR-28 Cells far to the right (near column XFD) are not read', function () 
 
 testAsync('FR-28 Once the size budget is spent, no further part is unpacked', function () {
   var parts = ['xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/sharedStrings.xml'];
-  var bytes = deflatedZip(parts.map(function (n) { return { name: n, data: zlib.deflateRawSync(Buffer.from('<x/>')) }; }));
+  var crcAll = X.crc32(new Uint8Array(X.MAX_UNZIPPED));
+  var bytes = deflatedZip(parts.map(function (n) { return { name: n, crc: crcAll, data: zlib.deflateRawSync(Buffer.from('<x/>')) }; }));
   var calls = 0;
   return X.read(bytes, function () { calls++; return new Uint8Array(calls === 1 ? X.MAX_UNZIPPED : 1); }).then(function () { throw new Error('should fail'); },
     function (e) { eq([calls, e.message], [1, 'The file is too big to open']); });
@@ -631,7 +632,8 @@ testAsync('FR-28 Once the size budget is spent, no further part is unpacked', fu
 
 testAsync('FR-28 Parts are unpacked one at a time, each against what is left of the size budget', function () {
   var parts = ['xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/sharedStrings.xml'];
-  var bytes = deflatedZip(parts.map(function (n) { return { name: n, data: zlib.deflateRawSync(Buffer.from('<x/>')) }; }));
+  var crc20 = X.crc32(new Uint8Array(20 * 1024 * 1024));
+  var bytes = deflatedZip(parts.map(function (n) { return { name: n, crc: crc20, data: zlib.deflateRawSync(Buffer.from('<x/>')) }; }));
   var running = 0, most = 0, limits = [];
   return X.read(bytes, function (d, limit) {
     running++; most = Math.max(most, running); limits.push(limit);
@@ -640,6 +642,13 @@ testAsync('FR-28 Parts are unpacked one at a time, each against what is left of 
     eq([most, e.message], [1, 'The file is too big to open']);
     eq(limits, [X.MAX_UNZIPPED, X.MAX_UNZIPPED - 20 * 1024 * 1024, X.MAX_UNZIPPED - 40 * 1024 * 1024]);
   });
+});
+
+testAsync('FR-28 A part whose checksum does not match is refused as damaged', function () {
+  var data = zlib.deflateRawSync(Buffer.from('<workbook/>'));
+  var bytes = deflatedZip([{ name: 'xl/workbook.xml', crc: 12345, data: data }]);
+  return X.read(bytes, zlib.inflateRawSync).then(function () { throw new Error('should fail'); },
+    function (e) { ok(/damaged/.test(e.message), e.message); });
 });
 
 testAsync('FR-28 A browser without raw DEFLATE gets a message, not an uncaught error', function () {
@@ -662,6 +671,7 @@ function deflatedZip(files) {
     var lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(8, 8);
     lh.writeUInt32LE(f.data.length, 18); lh.writeUInt16LE(name.length, 26);
     var ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(8, 10);
+    ch.writeUInt32LE(f.crc != null ? f.crc : X.crc32(zlib.inflateRawSync(f.data)), 16);
     ch.writeUInt32LE(f.data.length, 20); ch.writeUInt32LE(f.data.length * 4, 24); ch.writeUInt16LE(name.length, 28); ch.writeUInt32LE(off, 42);
     parts.push(lh, name, f.data); central.push(ch, name);
     off += 30 + name.length + f.data.length;

@@ -363,5 +363,30 @@ def _(app):
                                timeout=20000)
 
 
+@test("FR-28 A file picked while another is still being read wins; the late result is dropped")
+def _(app):
+    app.open(make_dummy.attachments(), user=ME, hash="#dmh:import")
+    app.page.click("[data-test=next]")
+    app.settle()
+    # hold the first read back: wrap DMH.xlsx.read so its result arrives only when released
+    app.page.evaluate("""() => {
+      const real = DMH.xlsx.read;
+      window.__release = null;
+      DMH.xlsx.read = function (b) {
+        DMH.xlsx.read = real;
+        return new Promise(res => { window.__release = () => res(real(b)); });
+      };
+    }""")
+    slow = xlsx_bytes([("Mappings", csv_rows(mapping_file()))])
+    app.page.set_input_files("[data-test=file]", files=[{"name": "first.xlsx", "mimeType": XLSX, "buffer": slow}])
+    app.page.wait_for_function("typeof window.__release === 'function'")
+    second = HEAD + "\r\nOnly one,Investor,,,,,Application DB,APP_A.COMMITMENT,AMOUNT,Value shown,,,,,\r\n"
+    app.page.set_input_files("[data-test=file]", files=[{"name": "second.csv", "mimeType": "text/csv", "buffer": second.encode()}])
+    app.page.wait_for_selector("[data-test=import-rows]")
+    app.page.evaluate("() => window.__release()")
+    app.settle(400)
+    check(count(app, "all") == "1" and "second.csv" in app.text("[data-test=import-file]"), app.text("[data-test=import-file]") + " " + count(app, "all"))
+
+
 if __name__ == "__main__":
     run(sys.argv[1] if len(sys.argv) > 1 else None)

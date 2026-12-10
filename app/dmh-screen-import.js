@@ -102,8 +102,13 @@
     s.file = file.name;
     s.error = '';
     s.sheet = '';
-    function fail(msg) { s.error = msg; DMH.app.render(); }
+    // a later file (or another template kind) makes this read stale: its result is dropped
+    s.readId = (s.readId || 0) + 1;
+    var readId = s.readId, kind = s.kind;
+    function current() { return state.imp === s && s.readId === readId && s.kind === kind; }
+    function fail(msg) { if (!current()) { return; } s.error = msg; DMH.app.render(); }
     function use(cells) {
+      if (!current()) { return; }
       var parsed = imp.rowsOf(s.kind, cells);
       if (parsed.error) { return fail(parsed.error); }
       if (!parsed.rows.length) { return fail('The file has no rows under the header'); }
@@ -123,6 +128,7 @@
       DMH.xlsx.read(new Uint8Array(reader.result)).then(function (sheets) {
         var picked = imp.pickSheet(s.kind, sheets);
         if (picked.error) { return fail(picked.error); }
+        if (!current()) { return; }
         s.sheet = picked.sheet;
         use(picked.cells);
       }, function (e) { fail(e.message || 'The file could not be read'); });
