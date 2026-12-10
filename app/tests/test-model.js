@@ -616,6 +616,19 @@ test('FR-28 A row number past Excel\'s last row is refused, not scanned', functi
   ok(/row number Excel does not allow/.test(threw), threw);
 });
 
+test('FR-28 Cells far to the right (near column XFD) are not read', function () {
+  var c = X.sheetCells('<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c><c r="XFD1"><v>1</v></c></row></sheetData>', []);
+  eq(c[0], ['a']);
+});
+
+testAsync('FR-28 Once the size budget is spent, no further part is unpacked', function () {
+  var parts = ['xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/sharedStrings.xml'];
+  var bytes = deflatedZip(parts.map(function (n) { return { name: n, data: zlib.deflateRawSync(Buffer.from('<x/>')) }; }));
+  var calls = 0;
+  return X.read(bytes, function () { calls++; return new Uint8Array(calls === 1 ? X.MAX_UNZIPPED : 1); }).then(function () { throw new Error('should fail'); },
+    function (e) { eq([calls, e.message], [1, 'The file is too big to open']); });
+});
+
 testAsync('FR-28 Parts are unpacked one at a time, each against what is left of the size budget', function () {
   var parts = ['xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/sharedStrings.xml'];
   var bytes = deflatedZip(parts.map(function (n) { return { name: n, data: zlib.deflateRawSync(Buffer.from('<x/>')) }; }));

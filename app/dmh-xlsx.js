@@ -20,6 +20,7 @@
   X.MAX_UNZIPPED = 50 * 1024 * 1024;   // refuse a file that would unpack to more than this
   X.MAX_DATA_ROWS = 5001;              // drop-downs reach this far down the sheet
   X.MAX_SHEET_ROW = 1048576;
+  X.MAX_COLS = 200;                    // columns read per row (templates have 15 or fewer)
   var TOO_BIG = 'The file is too big to open';
 
   /* ------------------------------------------------------------------ */
@@ -128,7 +129,7 @@
       return Promise.reject(new Error(X.NO_INFLATE));
     }
     // Read chunk by chunk and stop at the cap: the sizes a ZIP advertises can lie (a "zip bomb").
-    var reader = stream.getReader(), chunks = [], total = 0, cap = limit || X.MAX_UNZIPPED;
+    var reader = stream.getReader(), chunks = [], total = 0, cap = limit == null ? X.MAX_UNZIPPED : limit;
     function pump() {
       return reader.read().then(function (r) {
         if (r.done) {
@@ -151,6 +152,7 @@
   function entryBytes(entry, inflate, budget) {
     if (entry.method !== 0 && entry.method !== 8) { return Promise.reject(new Error('This .xlsx uses a compression the hub cannot read. Save it again in Excel.')); }
     var limit = budget.left;
+    if (limit <= 0) { return Promise.reject(new Error(TOO_BIG)); }
     return Promise.resolve().then(function () { return entry.method === 0 ? entry.data : inflate(entry.data, limit); }).then(function (b) {
       budget.left -= b.length;
       if (b.length > limit || budget.left < 0) { throw new Error(TOO_BIG); }
@@ -269,6 +271,9 @@
         else if (t === 'b') { text = v === '1' ? 'TRUE' : v === '0' ? 'FALSE' : ''; }
         else if (t === 'n' && v !== '') { text = numberText(v); }
         else { text = v; }
+        // an import uses at most a few dozen columns; cells far to the right are not read,
+        // so a sheet with cells near column XFD cannot blow every row up to 16,384 slots
+        if (col >= X.MAX_COLS) { col += 1; continue; }
         while (cells.length < col) { cells.push(''); }
         cells[col] = text;
         col += 1;
