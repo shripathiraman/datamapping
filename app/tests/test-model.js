@@ -598,6 +598,15 @@ test('FR-28 Rows far down an Excel sheet are read, and too many filled rows stil
   var many = [head];
   for (var r = 2; r <= 5003; r++) { many.push(row(r * 3, 'S')); }
   ok(/limit is 5000/.test(imp.rowsOf('fields', X.sheetCells('<sheetData>' + many.join('') + '</sheetData>', [])).error), 'over the limit');
+  var withNotes = [head, row(2, '# note'), row(3, '# note'), row(4, '# note')];
+  for (var n = 5; n < 5005; n++) { withNotes.push(row(n, 'S')); }
+  eq(imp.rowsOf('fields', X.sheetCells('<sheetData>' + withNotes.join('') + '</sheetData>', [])).rows.length, 5000, 'comment rows do not use up the limit');
+});
+
+testAsync('FR-28 A browser without raw DEFLATE gets a message, not an uncaught error', function () {
+  var bytes = deflatedZip([{ name: 'xl/workbook.xml', data: zlib.deflateRawSync(Buffer.from('<workbook/>')) }]);
+  return X.read(bytes, function () { throw new Error(X.NO_INFLATE); }).then(function () { throw new Error('should fail'); },
+    function (e) { eq(e.message, X.NO_INFLATE); });
 });
 
 test('FR-28 A file that is not a ZIP is refused with a message', function () {

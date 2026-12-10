@@ -116,16 +116,23 @@
   };
 
   /** Inflate raw DEFLATE in the browser. Resolves to a Uint8Array. */
+  X.NO_INFLATE = 'This browser cannot open .xlsx files. Use a current Chrome, Edge, Firefox or Safari, or save the file as CSV UTF-8 and upload that.';
   X.browserInflate = function (data) {
-    if (typeof DecompressionStream === 'undefined') { return Promise.reject(new Error('This browser cannot open .xlsx files')); }
-    var stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-    return new Response(stream).arrayBuffer().then(function (b) { return new Uint8Array(b); });
+    var stream;
+    try {
+      // 'deflate-raw' needs Chrome or Edge 103+, Firefox 113+, Safari 16.4+; older ones throw here
+      stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    } catch (e) {
+      return Promise.reject(new Error(X.NO_INFLATE));
+    }
+    return new Response(stream).arrayBuffer().then(function (b) { return new Uint8Array(b); },
+      function () { throw new Error('The file is damaged: a part of it could not be unpacked'); });
   };
 
   function entryBytes(entry, inflate) {
     if (entry.method === 0) { return Promise.resolve(entry.data); }
     if (entry.method !== 8) { return Promise.reject(new Error('unsupported compression')); }
-    return Promise.resolve(inflate(entry.data)).then(function (b) {
+    return Promise.resolve().then(function () { return inflate(entry.data); }).then(function (b) {
       if (b.length > X.MAX_UNZIPPED) { throw new Error('too big'); }
       return b;
     });
@@ -215,13 +222,13 @@
   /**
    * The rows of a sheet's XML as arrays of text. Row i of the result is sheet row i + 1.
    * Blank rows are holes (the array is sparse), so a sheet whose rows are far apart costs
-   * nothing. Reading stops once there are more filled rows than an import may have, which
-   * is enough for the row limit to be reported; no filled row before that is dropped.
+   * nothing. Every row is read (the unpacked-size cap bounds the work), so the row limit is
+   * applied by rowsOf to the rows that count, after comment rows are left out.
    */
   X.sheetCells = function (xml, shared) {
     var rows = [];
     var rowRe = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g, rm;
-    var next = 1, filled = 0;
+    var next = 1;
     while ((rm = rowRe.exec(xml))) {
       var rNum = Number(attr(rm[1], 'r')) || next;
       next = rNum + 1;
@@ -246,8 +253,6 @@
       }
       if (!cells.some(function (c) { return c !== ''; })) { continue; }
       rows[rNum - 1] = cells;
-      filled += 1;
-      if (filled > X.MAX_DATA_ROWS + 1) { break; }
     }
     return rows;
   };
