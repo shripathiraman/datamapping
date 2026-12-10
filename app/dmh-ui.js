@@ -322,7 +322,9 @@
     var ro = state.canWrite === false
       ? '<div class="dmh-readonly" data-test="readonly">Read-only - you do not have Add Attachment permission on this page.</div>' : '';
     return '<header class="dmh-top"><div class="dmh-brand">Data Mapping Hub</div><nav class="dmh-navs">' + nav + gear + '</nav>' +
-      '<div class="dmh-top-actions"><button type="button" class="dmh-btn" disabled title="Coming in a later increment">Import</button>' +
+      '<div class="dmh-top-actions">' + (built['import'] && state.canWrite !== false
+        ? '<a class="dmh-btn" href="' + ui.href('import') + '" data-test="import">Import</a>'
+        : '<button type="button" class="dmh-btn" disabled data-test="import">Import</button>') +
       (built.edit && state.canWrite !== false
         ? '<a class="dmh-btn dmh-primary" href="' + ui.href('edit', 'new') + '" data-test="new-mapping">New mapping</a>'
         : '<button type="button" class="dmh-btn dmh-primary" disabled data-test="new-mapping">New mapping</button>') + '</div></header>' +

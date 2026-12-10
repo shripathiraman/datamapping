@@ -506,5 +506,29 @@ test('US-20 Impact: a new type on the start column is compared with the next lay
   ok(/^What,Name,Why,Done\r\n/.test(model.checklistCsv(r)), 'CSV header');
 });
 
+var imp = require(path.join(__dirname, '..', 'dmh-import-model.js'));
+
+test('FR-28 to FR-31 Import: CSV quotes and semicolons, row checks, fix, batch, approve', function () {
+  eq(imp.parseCsv('a;b\n"x;1";"he said ""hi"""\n'), [['a', 'b'], ['x;1', 'he said "hi"']]);
+  eq(imp.parseCsv('﻿a,b\r\n1,"2\n3"\r\n'), [['a', 'b'], ['1', '2\n3']]);
+  var head = 'Business field,Domain,Layer,Table or screen ID,Column or field label,Used as';
+  var rows = imp.rowsOf('mappings', imp.parseCsv(head + '\nNew one,Investor,Application DB,app_a.capital_call,CALLED_AMT,Value shown\nX,Nope,Application DB,A,B,Value shown\n')).rows;
+  var ctx = { master: WM, config: CONFIG, mappings: MAPS, update: false };
+  var c = imp.check('mappings', rows, ctx);
+  eq([c.valid, c.warn, c.error], [0, 1, 1]);
+  ok(/Domain Nope/.test(rows[1].reason), rows[1].reason);
+  imp.applyFix('mappings', rows[0], ctx);
+  eq(rows[0].level, 'valid');
+  var b = imp.batch('mappings', rows, ctx, { id: imp.nextBatchId([MAPS, WM]), file: 'f.csv', user: 'S', now: 'n' });
+  eq(b.id, 'IMP-001');
+  eq([b.counts.importable, b.counts.leftOut, b.counts.newItems], [1, 1, 1]);
+  var ch = imp.approveChanges(b, { mappings: MAPS, master: WM }, 'R', 't');
+  eq(ch.map(function (x) { return x.coll; }), ['mappings', 'imports']);
+  ok(ch[0].record.workflow === 'approved' && ch[0].record.version === 1 && ch[0].record.approvedBy === 'R', 'approved');
+  eq(imp.canDecide(b, 'S').ok, false, 'four eyes');
+  eq(imp.returnWith(b, 'R', ' ', 'n'), null, 'comment required');
+  ok(imp.rowsOf('mappings', [['Wrong', 'Header']]).error, 'wrong template');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

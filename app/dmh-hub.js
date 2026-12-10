@@ -6,6 +6,7 @@
  *
  * Sources, in load order:
  *   dmh-model.js
+ *   dmh-import-model.js
  *   dmh-store.js
  *   dmh-ui.js
  *   dmh-screen-tables.js
@@ -17,6 +18,7 @@
  *   dmh-screen-mapping.js
  *   dmh-screen-review.js
  *   dmh-screen-impact.js
+ *   dmh-screen-import.js
  *   dmh-app.js
  */
 
@@ -1332,6 +1334,519 @@
   }
 }(typeof window !== 'undefined' ? window : globalThis));
 
+/* ==================== dmh-import-model.js ==================== */
+
+/*
+ * dmh-import-model.js — Data Mapping Hub · bulk import rules (FR-28 to FR-31;
+ * US-13, US-14). No DOM or network code, so it is tested alone.
+ *
+ * Three templates: Mappings (one row per column or screen field a mapping
+ * uses, grouped by business field), Tables & columns, Screens & fields. A
+ * file is read as CSV, each row checked (Valid, Warning with a one-click fix,
+ * Error), and the importable rows become one batch that waits in the review
+ * queue. A batch is kept in the file it changes (mapping batches in
+ * dmh-mappings.json, register batches in dmh-master.json), so approving it is
+ * one save of one file: nothing is half applied.
+ */
+(function (root) {
+  'use strict';
+
+  var DMH = root.DMH = root.DMH || {};
+  var model = DMH.model || (typeof require !== 'undefined' ? require('./dmh-model.js') : null);
+  var imp = model.imports = {};
+
+  function lower(s) { return String(s == null ? '' : s).trim().toLowerCase(); }
+  function upper(s) { return String(s == null ? '' : s).trim().toUpperCase(); }
+  function trim(s) { return String(s == null ? '' : s).trim(); }
+
+  imp.MAX_ROWS = 5000;
+
+  /* ------------------------------------------------------------------ */
+  /* CSV (RFC 4180, comma or semicolon, BOM tolerated)                   */
+  /* ------------------------------------------------------------------ */
+
+  imp.parseCsv = function (text) {
+    text = String(text || '').replace(/^﻿/, '');
+    var firstLine = text.split(/\r?\n/)[0] || '';
+    var sep = (firstLine.match(/;/g) || []).length > (firstLine.match(/,/g) || []).length ? ';' : ',';
+    var rows = [], row = [], cell = '', q = false;
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      if (q) {
+        if (ch === '"') {
+          if (text.charAt(i + 1) === '"') { cell += '"'; i++; } else { q = false; }
+        } else { cell += ch; }
+      } else if (ch === '"') { q = true; }
+      else if (ch === sep) { row.push(cell); cell = ''; }
+      else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && text.charAt(i + 1) === '\n') { i++; }
+        row.push(cell); rows.push(row); row = []; cell = '';
+      } else { cell += ch; }
+    }
+    if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+    return rows.filter(function (r) { return r.some(function (c) { return trim(c) !== ''; }); });
+  };
+
+  imp.toCsv = function (rows) {
+    return rows.map(function (r) {
+      return r.map(function (v) {
+        var s = String(v == null ? '' : v);
+        return /[",;\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+      }).join(',');
+    }).join('\r\n') + '\r\n';
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Templates (FR-29)                                                   */
+  /* ------------------------------------------------------------------ */
+
+  var LAYER_WORDS = { 'application db': 'APP_DB', 'app db': 'APP_DB', 'app_db': 'APP_DB', 'dwh db': 'DWH', 'dwh': 'DWH',
+    'extraction': 'EXTRACT', 'extract': 'EXTRACT', 'screen': 'SCREEN' };
+  var USED_AS = ['Value shown', 'Calc input', 'Join key', 'Filter'];
+
+  imp.KINDS = [
+    { id: 'mappings', label: 'Mappings', file: 'mappings', target: 'mappings',
+      columns: ['Business field', 'Domain', 'Description', 'Business owner', 'CR', 'Target release', 'Layer', 'Table or screen ID',
+        'Column or field label', 'Used as', 'Joins to', 'Condition', 'Transformation', 'Rule', 'Job'],
+      help: 'One row per column or screen field a mapping uses; rows with the same business field make one mapping.' },
+    { id: 'tables', label: 'Tables & columns', file: 'tables-and-columns', target: 'master',
+      columns: ['Layer', 'Schema', 'Table', 'Column', 'Data type', 'Key', 'Nullable'],
+      help: 'One row per column. New tables are created; new columns are added to registered tables.' },
+    { id: 'fields', label: 'Screens & fields', file: 'screens-and-fields', target: 'master',
+      columns: ['Screen ID', 'Field label', 'Kind', 'Position'],
+      help: 'One row per field of a registered screen.' }
+  ];
+  imp.kind = function (id) { return imp.KINDS.filter(function (k) { return k.id === id; })[0] || null; };
+
+  /** Template rows: header, the allowed values as a comment row, and one example (FR-29). */
+  imp.template = function (kindId, master, configDoc) {
+    var k = imp.kind(kindId);
+    var domains = model.list(configDoc, 'domains').map(function (d) { return d.name; });
+    var tables = model.list(master, 'tables').filter(function (t) { return !t.retired; });
+    var out = [k.columns];
+    if (k.id === 'mappings') {
+      var t = tables.filter(function (x) { return x.layer === 'APP_DB'; })[0] || tables[0];
+      var c = t && (t.columns || [])[0];
+      out.push(['# Allowed: Domain = ' + domains.join(' | '), 'Layer = Application DB | DWH DB | Extraction | Screen',
+        'Used as = ' + USED_AS.join(' | '), 'Tables = see Tables & columns', '', '', '', '', '', '', '', '', '', '', '']);
+      out.push(['Example field', domains[0] || '', 'What it means', '', '', '', 'Application DB', t ? model.tableName(t) : 'SCHEMA.TABLE',
+        c ? c.name : 'COLUMN', 'Value shown', '', '', '', '', '']);
+    } else if (k.id === 'tables') {
+      out.push(['# Allowed: Layer = Application DB | DWH DB | Extraction', 'Key and Nullable = Y | N', '', '', '', '', '']);
+      out.push(['DWH DB', 'DWH', 'EXAMPLE_TABLE', 'EXAMPLE_COLUMN', 'DECIMAL(18,2)', 'N', 'Y']);
+    } else {
+      var s = model.list(master, 'screens')[0];
+      out.push(['# Allowed: Kind = ' + model.FIELD_KINDS.join(' | '), '', '', '']);
+      out.push([s ? s.id : 'SCREEN-ID', 'Example field', 'Column', '1']);
+    }
+    return out;
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Reading and checking rows (FR-30)                                   */
+  /* ------------------------------------------------------------------ */
+
+  /** Rows of a parsed file as objects by template column. Comment rows (#...) are skipped. */
+  imp.rowsOf = function (kindId, cells) {
+    var k = imp.kind(kindId);
+    if (!cells.length) { return { error: 'The file is empty' }; }
+    var head = cells[0].map(function (h) { return lower(h).replace(/\s*\*$/, ''); });
+    var idx = {};
+    k.columns.forEach(function (c) { idx[c] = head.indexOf(lower(c)); });
+    var missing = k.columns.filter(function (c, i) { return i < 2 && idx[c] === -1; });
+    if (missing.length) { return { error: 'This is not the ' + k.label + ' template: column ' + missing.join(', ') + ' is missing' }; }
+    var rows = [];
+    for (var i = 1; i < cells.length; i++) {
+      if (/^#/.test(trim(cells[i][0]))) { continue; }
+      var o = { line: i + 1 };
+      k.columns.forEach(function (c) { o[c] = idx[c] === -1 ? '' : trim(cells[i][idx[c]]); });
+      rows.push(o);
+    }
+    if (rows.length > imp.MAX_ROWS) { return { error: 'The file has ' + rows.length + ' rows; the limit is ' + imp.MAX_ROWS + '. Split it into smaller files.' }; }
+    return { rows: rows };
+  };
+
+  /** A registered table by a typed name, exact or ignoring case: { table, exact } or null. */
+  function findTable(master, layer, name) {
+    var q = trim(name);
+    var list = model.list(master, 'tables').filter(function (t) { return t.layer === layer; });
+    function forms(t) { return [model.tableName(t), t.name]; }
+    var exact = list.filter(function (t) { return forms(t).indexOf(q) !== -1; })[0];
+    if (exact) { return { table: exact, exact: true }; }
+    var loose = list.filter(function (t) { return forms(t).some(function (f) { return lower(f) === lower(q); }); })[0];
+    return loose ? { table: loose, exact: false } : null;
+  }
+
+  function findColumn(t, name) {
+    var exact = (t.columns || []).filter(function (c) { return c.name === trim(name); })[0];
+    if (exact) { return { column: exact, exact: true }; }
+    var loose = (t.columns || []).filter(function (c) { return lower(c.name) === lower(name); })[0];
+    return loose ? { column: loose, exact: false } : null;
+  }
+
+  function findDomain(configDoc, name) {
+    return model.list(configDoc, 'domains').filter(function (d) { return lower(d.name) === lower(name) || lower(d.id) === lower(name); })[0] || null;
+  }
+
+  function findJob(configDoc, name) {
+    return model.list(configDoc, 'jobs').filter(function (j) { return lower(j.name) === lower(name) || lower(j.id) === lower(name); })[0] || null;
+  }
+
+  function result(row, level, reason, fix) {
+    row.level = level;
+    row.reason = reason || '';
+    row.fix = fix || null;
+    return row;
+  }
+
+  /** Check one Mappings row. ctx: { master, config, mappings, update }. */
+  function checkMappingRow(r, ctx) {
+    r.ref = null;
+    if (!r['Business field']) { return result(r, 'error', 'Business field is empty'); }
+    var dom = findDomain(ctx.config, r['Domain']);
+    if (!dom) { return result(r, 'error', r['Domain'] ? 'Domain ' + r['Domain'] + ' is not set up' : 'Domain is empty'); }
+    r.domainId = dom.id;
+    var existing = model.duplicateOf(ctx.mappings, r['Business field'], null);
+    r.existing = existing ? existing.id : null;
+    if (existing && !ctx.update) {
+      return result(r, 'error', 'A mapping called ' + existing.field + ' already exists (' + existing.id + '); turn on "Update existing mappings" to change it');
+    }
+    if (existing && existing.pending) {
+      return result(r, 'error', existing.id + ' already has a change waiting; finish that first');
+    }
+    var layer = LAYER_WORDS[lower(r['Layer'])];
+    if (!layer) { return result(r, 'error', r['Layer'] ? 'Layer ' + r['Layer'] + ' is not one of Application DB, DWH DB, Extraction, Screen' : 'Layer is empty'); }
+    r.layerId = layer;
+    var tname = r['Table or screen ID'], cname = r['Column or field label'];
+    if (layer === 'SCREEN') {
+      var scr = model.list(ctx.master, 'screens').filter(function (s) { return lower(s.id) === lower(tname); })[0];
+      if (!scr) { return result(r, 'error', 'Screen ' + (tname || '(empty)') + ' is not registered'); }
+      var f = model.list(ctx.master, 'screenFields').filter(function (x) { return x.screen === scr.id && lower(x.label) === lower(cname); })[0];
+      if (!f) { return result(r, 'error', 'Screen ' + scr.id + ' has no field called ' + (cname || '(empty)')); }
+      r.ref = { field: f.id };
+      return result(r, 'valid', existing ? 'Updates ' + existing.id : '');
+    }
+    var ft = findTable(ctx.master, layer, tname);
+    if (!ft) { return result(r, 'error', 'Table ' + (tname || '(empty)') + ' is not registered in ' + model.layer(layer).label); }
+    var fc = findColumn(ft.table, cname);
+    if (!fc) { return result(r, 'error', 'Table ' + model.tableName(ft.table) + ' has no column ' + (cname || '(empty)')); }
+    var ref = { table: ft.table.id, column: fc.column.id };
+    if (layer === 'APP_DB') {
+      var used = USED_AS.filter(function (u) { return lower(u) === lower(r['Used as']); })[0];
+      if (!used) { return result(r, 'error', r['Used as'] ? 'Used as ' + r['Used as'] + ' is not one of ' + USED_AS.join(', ') : 'Used as is empty'); }
+      ref.usedAs = used;
+      if (used === 'Filter' && r['Condition']) { ref.condition = r['Condition']; }
+      if (used === 'Join key' && r['Joins to']) {
+        var parts = r['Joins to'].split('.');
+        var jc = parts.pop();
+        var jt = findTable(ctx.master, 'APP_DB', parts.join('.'));
+        var jcol = jt && findColumn(jt.table, jc);
+        if (!jcol) { return result(r, 'error', 'Joins to ' + r['Joins to'] + ' is not a registered Application DB column'); }
+        ref.joinsTo = { table: jt.table.id, column: jcol.column.id };
+      }
+    } else if (layer === 'DWH') {
+      ref.transform = model.TRANSFORMS.filter(function (t) { return lower(t) === lower(r['Transformation']); })[0] || 'Direct copy';
+      ref.rule = r['Rule'] || '';
+    } else {
+      ref.rule = r['Rule'] || 'Direct copy';
+      if (r['Job']) {
+        var job = findJob(ctx.config, r['Job']);
+        if (!job) { return result(r, 'error', 'Job ' + r['Job'] + ' is not set up'); }
+        ref.job = job.id;
+      }
+    }
+    r.ref = ref;
+    if (!ft.exact || !fc.exact) {
+      var right = model.tableName(ft.table) + (fc.exact ? '' : '.' + fc.column.name);
+      return result(r, 'warn', 'Written differently from the register', {
+        label: 'Use ' + (ft.exact ? fc.column.name : model.tableName(ft.table) + (fc.exact ? '' : '.' + fc.column.name)),
+        set: { 'Table or screen ID': model.tableName(ft.table), 'Column or field label': fc.column.name }, right: right
+      });
+    }
+    return result(r, 'valid', existing ? 'Updates ' + existing.id : '');
+  }
+
+  function checkTableRow(r, ctx) {
+    var layer = LAYER_WORDS[lower(r['Layer'])];
+    if (!layer || layer === 'SCREEN') { return result(r, 'error', r['Layer'] ? 'Layer ' + r['Layer'] + ' is not one of Application DB, DWH DB, Extraction' : 'Layer is empty'); }
+    r.layerId = layer;
+    var e = model.checkColumn({ name: r['Column'], type: r['Data type'] });
+    if (!r['Table'] || !/^[A-Za-z_][A-Za-z0-9_$#]*$/.test(r['Table'])) { return result(r, 'error', r['Table'] ? 'Table name ' + r['Table'] + ' is not valid' : 'Table is empty'); }
+    if (e.name) { return result(r, 'error', 'Column: ' + e.name); }
+    if (e.type) { return result(r, 'error', r['Data type'] ? 'Data type ' + r['Data type'] + ' is not one the hub knows' : 'Data type is empty'); }
+    var ft = findTable(ctx.master, layer, (r['Schema'] ? r['Schema'] + '.' : '') + r['Table']);
+    var fc = ft && findColumn(ft.table, r['Column']);
+    if (fc && upper(fc.column.type) !== upper(r['Data type'])) {
+      return result(r, 'warn', 'Changes the data type of ' + model.tableName(ft.table) + '.' + fc.column.name + ' from ' + fc.column.type);
+    }
+    if (fc) { return result(r, 'warn', 'Already registered; nothing changes'); }
+    return result(r, 'valid', ft ? 'New column on ' + model.tableName(ft.table) : '');
+  }
+
+  function checkFieldRow(r, ctx) {
+    var scr = model.list(ctx.master, 'screens').filter(function (s) { return lower(s.id) === lower(r['Screen ID']); })[0];
+    if (!scr) { return result(r, 'error', 'Screen ' + (r['Screen ID'] || '(empty)') + ' is not registered'); }
+    r.screenId = scr.id;
+    if (!r['Field label']) { return result(r, 'error', 'Field label is empty'); }
+    var kind = model.FIELD_KINDS.filter(function (k) { return lower(k) === lower(r['Kind']); })[0];
+    if (!kind) { return result(r, 'error', r['Kind'] ? 'Kind ' + r['Kind'] + ' is not one of ' + model.FIELD_KINDS.join(', ') : 'Kind is empty'); }
+    r.kindId = kind;
+    if (model.list(ctx.master, 'screenFields').some(function (f) { return f.screen === scr.id && lower(f.label) === lower(r['Field label']); })) {
+      return result(r, 'warn', 'Already on ' + scr.id + '; left as it is');
+    }
+    return result(r, 'valid', '');
+  }
+
+  /** Check every row (FR-30). Rows are changed in place and returned with counts. */
+  imp.check = function (kindId, rows, ctx) {
+    var fn = kindId === 'mappings' ? checkMappingRow : kindId === 'tables' ? checkTableRow : checkFieldRow;
+    var seen = {};
+    rows.forEach(function (r) {
+      fn(r, ctx);
+      if (kindId === 'fields' && r.level !== 'error') {
+        var k = lower(r.screenId) + '|' + lower(r['Field label']);
+        if (seen[k]) { result(r, 'error', 'Listed twice in the file (line ' + seen[k] + ')'); } else { seen[k] = r.line; }
+      }
+    });
+    return imp.counts(rows);
+  };
+
+  imp.counts = function (rows) {
+    var c = { all: rows.length, valid: 0, warn: 0, error: 0 };
+    rows.forEach(function (r) { c[r.level] += 1; });
+    c.importable = c.valid + c.warn;
+    return c;
+  };
+
+  /** Apply a row's one-click fix and check it again (US-13 AC-3). */
+  imp.applyFix = function (kindId, row, ctx) {
+    if (!row.fix) { return row; }
+    Object.keys(row.fix.set).forEach(function (k) { row[k] = row.fix.set[k]; });
+    var fn = kindId === 'mappings' ? checkMappingRow : kindId === 'tables' ? checkTableRow : checkFieldRow;
+    return fn(row, ctx);
+  };
+
+  /** Error report rows (FR-30): line, reason and the row as it was. */
+  imp.errorReport = function (kindId, rows) {
+    var k = imp.kind(kindId);
+    var out = [['Line', 'Reason'].concat(k.columns)];
+    rows.filter(function (r) { return r.level === 'error'; }).forEach(function (r) {
+      out.push([r.line, r.reason].concat(k.columns.map(function (c) { return r[c]; })));
+    });
+    return out;
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Batches (FR-31)                                                     */
+  /* ------------------------------------------------------------------ */
+
+  function blankMapping() { var m = model.newMapping(); m.app = []; m.dwh = []; m.ext = []; return m; }
+
+  /** Mappings proposed by the importable rows: [{ field, existing, record }]. */
+  imp.proposedMappings = function (rows, mapDoc) {
+    var groups = {}, order = [];
+    rows.filter(function (r) { return r.level !== 'error'; }).forEach(function (r) {
+      var key = lower(r['Business field']).replace(/\s+/g, ' ');
+      if (!groups[key]) {
+        var base = r.existing ? model.get(mapDoc, 'mappings', r.existing) : null;
+        var m = blankMapping();
+        m.field = r['Business field'];
+        if (base) { m.description = base.description || ''; m.owner = base.owner || ''; m.cr = base.cr || ''; m.targetRelease = base.targetRelease || ''; }
+        groups[key] = { field: r['Business field'], existing: r.existing, record: m, lines: [] };
+        order.push(key);
+      }
+      var g = groups[key];
+      var m2 = g.record;
+      m2.domain = m2.domain || r.domainId;
+      ['Description', 'Business owner', 'CR', 'Target release'].forEach(function (c, i) {
+        var keyName = ['description', 'owner', 'cr', 'targetRelease'][i];
+        if (r[c]) { m2[keyName] = r[c]; }
+      });
+      g.lines.push(r.line);
+      var ref = r.ref;
+      if (r.layerId === 'APP_DB') { m2.app.push(ref); }
+      else if (r.layerId === 'DWH') { m2.dwh.push(ref); }
+      else if (r.layerId === 'EXTRACT') { m2.ext.push(ref); }
+      else if (r.layerId === 'SCREEN') { m2.portalFields.push(ref.field); }   // sorted into app/portal by role on saving
+      g.layers = g.layers || {};
+      g.layers[r.layerId] = true;
+    });
+    // An update changes only the layers the file has rows for; the others keep the approved values.
+    order.forEach(function (k) {
+      var g = groups[k];
+      var base = g.existing ? model.get(mapDoc, 'mappings', g.existing) : null;
+      if (!base) { return; }
+      if (!g.layers.APP_DB) { g.record.app = model.clone(base.app || []); }
+      if (!g.layers.DWH) { g.record.dwh = model.clone(base.dwh || []); }
+      if (!g.layers.EXTRACT) { g.record.ext = model.clone(base.ext || []); g.record.notExtracted = !!base.notExtracted; }
+      if (!g.layers.SCREEN) { g.record.appFields = model.clone(base.appFields || []); g.record.portalFields = model.clone(base.portalFields || []); }
+      else { g.record.portalFields = g.record.portalFields.concat([]); }
+      g.record.domain = g.record.domain || base.domain;
+    });
+    return order.map(function (k) { return groups[k]; });
+  };
+
+  /** Next batch ID: IMP-nnn over both files. */
+  imp.nextBatchId = function (docs) {
+    var max = 0;
+    docs.forEach(function (d) {
+      model.list(d, 'imports').forEach(function (b) { var x = /^IMP-(\d+)$/.exec(b.id || ''); if (x) { max = Math.max(max, Number(x[1])); } });
+    });
+    var n = max + 1;
+    return 'IMP-' + (n < 10 ? '00' + n : n < 100 ? '0' + n : n);
+  };
+
+  /**
+   * The batch record (FR-31). For mappings, `items` are proposed records; for
+   * the registers, the checked rows. Nothing is live until approval.
+   */
+  imp.batch = function (kindId, rows, ctx, info) {
+    var counts = imp.counts(rows);
+    var b = {
+      id: info.id, kind: kindId, file: info.file, workflow: 'review', submittedBy: info.user, submittedAt: info.now,
+      reviewers: info.reviewers || [], update: !!ctx.update,
+      counts: { rows: counts.all, importable: counts.importable, leftOut: counts.error, newItems: 0, updates: 0 },
+      errors: rows.filter(function (r) { return r.level === 'error'; }).map(function (r) { return { line: r.line, reason: r.reason }; })
+    };
+    if (kindId === 'mappings') {
+      var props = imp.proposedMappings(rows, ctx.mappings);
+      b.items = props.map(function (p) {
+        var rec = model.toRecord(model.toWorking(p.record, ctx.master, ctx.config), ctx.master, ctx.config);
+        model.FLOW_KEYS.forEach(function (k) { delete rec[k]; });
+        delete rec.version;
+        return { field: p.field, existing: p.existing || null, lines: p.lines, record: rec };
+      });
+      b.counts.updates = b.items.filter(function (i) { return i.existing; }).length;
+      b.counts.newItems = b.items.length - b.counts.updates;
+    } else {
+      b.items = rows.filter(function (r) { return r.level !== 'error'; }).map(function (r) {
+        var o = { line: r.line };
+        imp.kind(kindId).columns.forEach(function (c) { o[c] = r[c]; });
+        o.layerId = r.layerId; o.screenId = r.screenId; o.kindId = r.kindId;
+        return o;
+      });
+      b.counts.newItems = b.items.length;
+    }
+    return b;
+  };
+
+  /** Who reviews a batch: the reviewers of its domains (mappings) or the governance team, never the submitter. */
+  imp.reviewersFor = function (kindId, items, configDoc, submitter) {
+    var names = [];
+    if (kindId === 'mappings') {
+      items.forEach(function (i) {
+        var d = model.get(configDoc, 'domains', i.record.domain);
+        ((d && d.reviewers) || []).forEach(function (n) { if (names.indexOf(n) === -1 && lower(n) !== lower(submitter)) { names.push(n); } });
+      });
+    }
+    if (!names.length) {
+      names = model.settings(configDoc).governance.concat(model.settings(configDoc).admins).filter(function (n, i, a) { return a.indexOf(n) === i && lower(n) !== lower(submitter); });
+    }
+    return names;
+  };
+
+  /** Batches waiting for review that this user may decide on or submitted, oldest first. */
+  imp.queue = function (docs, user) {
+    var out = [];
+    docs.forEach(function (d) {
+      model.list(d, 'imports').forEach(function (b) {
+        if (b.workflow === 'review' && (lower(b.submittedBy) === lower(user) || b.reviewers.some(function (n) { return lower(n) === lower(user); }))) { out.push(b); }
+      });
+    });
+    return out.sort(function (a, b) { return String(a.submittedAt) < String(b.submittedAt) ? -1 : 1; });
+  };
+
+  imp.canDecide = function (b, user) {
+    if (b.workflow !== 'review') { return { ok: false, why: 'It is not waiting for review' }; }
+    if (lower(b.submittedBy) === lower(user)) { return { ok: false, why: 'You submitted this batch, so another reviewer has to approve it' }; }
+    if (!b.reviewers.some(function (n) { return lower(n) === lower(user); })) { return { ok: false, why: 'Only the reviewers named on the batch can decide on it' }; }
+    return { ok: true, why: '' };
+  };
+
+  /**
+   * Changes that approve a batch (FR-31), all in the batch's own file:
+   * [{ coll, record, original }] for ui.put, plus the batch itself.
+   * Mappings: new ones become approved version 1, updates a new version of
+   * the live record. Registers: tables, columns and fields are added.
+   */
+  imp.approveChanges = function (b, docs, user, now) {
+    var out = [];
+    if (b.kind === 'mappings') {
+      var mapDoc = docs.mappings;
+      var taken = {};
+      b.items.forEach(function (it) {
+        if (it.existing) {
+          var live = model.get(mapDoc, 'mappings', it.existing);
+          if (!live) { return; }
+          var withChange = model.withPending(live, Object.assign({}, it.record, { workflow: 'review', submittedBy: b.submittedBy, submittedAt: b.submittedAt, reviewers: b.reviewers }));
+          var rec = model.approve(withChange, user, now);
+          rec.importBatch = b.id;
+          out.push({ coll: 'mappings', record: rec, original: live });
+        } else {
+          var id = model.nextMappingId(mapDoc, function (x) { return taken[x] || !!model.get(mapDoc, 'mappings', x); });
+          taken[id] = true;
+          var n = model.clone(it.record);
+          n.id = id;
+          n.workflow = 'approved';
+          n.version = 1;
+          n.createdBy = b.submittedBy; n.createdAt = b.submittedAt;
+          n.submittedBy = b.submittedBy; n.submittedAt = b.submittedAt;
+          n.reviewers = b.reviewers.slice();
+          n.approvedBy = user; n.approvedAt = now;
+          n.importBatch = b.id;
+          n.history = [{ version: 1, approvedBy: user, approvedAt: now, submittedBy: b.submittedBy }];
+          out.push({ coll: 'mappings', record: n, original: null });
+        }
+      });
+    } else if (b.kind === 'tables') {
+      var master = docs.master;
+      var tables = {};
+      b.items.forEach(function (r) {
+        var ft = findTable(master, r.layerId, (r['Schema'] ? r['Schema'] + '.' : '') + r['Table']);
+        var key = ft ? ft.table.id : model.tableId(r.layerId, r['Schema'], r['Table']);
+        if (!tables[key]) {
+          tables[key] = { original: ft ? ft.table : null,
+            record: ft ? model.clone(ft.table) : { id: key, layer: r.layerId, schema: upper(r['Schema']), name: upper(r['Table']), retired: false, columns: [] } };
+        }
+        var t = tables[key].record;
+        var c = (t.columns || []).filter(function (x) { return lower(x.name) === lower(r['Column']); })[0];
+        if (c) { c.type = upper(r['Data type']); return; }
+        t.columns.push({ id: model.newId('C', function (id) { return t.columns.some(function (x) { return x.id === id; }); }), name: upper(r['Column']),
+          type: upper(r['Data type']), key: upper(r['Key']) === 'Y', nullable: upper(r['Nullable']) !== 'N', retired: false });
+      });
+      Object.keys(tables).forEach(function (k) { out.push({ coll: 'tables', record: tables[k].record, original: tables[k].original }); });
+    } else {
+      var m = model.clone(docs.master);
+      b.items.forEach(function (r) {
+        if (model.list(m, 'screenFields').some(function (f) { return f.screen === r.screenId && lower(f.label) === lower(r['Field label']); })) { return; }
+        var f = { id: model.fieldId(m, r.screenId), screen: r.screenId, label: r['Field label'], kind: r.kindId,
+          position: Number(r['Position']) || model.nextPosition(m, r.screenId) };
+        m.collections.screenFields = (m.collections.screenFields || []).concat([f]);
+        out.push({ coll: 'screenFields', record: f, original: null });
+      });
+    }
+    var done = model.clone(b);
+    done.workflow = 'approved';
+    done.approvedBy = user;
+    done.approvedAt = now;
+    out.push({ coll: 'imports', record: done, original: b });
+    return out;
+  };
+
+  imp.returnWith = function (b, user, text, now) {
+    var t = trim(text);
+    if (!t) { return null; }
+    var r = model.clone(b);
+    r.workflow = 'returned';
+    r.reviewComment = { by: user, at: now, text: t };
+    return r;
+  };
+
+  imp.withdraw = function (b) { var r = model.clone(b); r.workflow = 'withdrawn'; return r; };
+
+  if (typeof module !== 'undefined' && module.exports) { module.exports = imp; }
+}(typeof window !== 'undefined' ? window : globalThis));
+
 /* ==================== dmh-store.js ==================== */
 
 /*
@@ -1885,7 +2400,9 @@
     var ro = state.canWrite === false
       ? '<div class="dmh-readonly" data-test="readonly">Read-only - you do not have Add Attachment permission on this page.</div>' : '';
     return '<header class="dmh-top"><div class="dmh-brand">Data Mapping Hub</div><nav class="dmh-navs">' + nav + gear + '</nav>' +
-      '<div class="dmh-top-actions"><button type="button" class="dmh-btn" disabled title="Coming in a later increment">Import</button>' +
+      '<div class="dmh-top-actions">' + (built['import'] && state.canWrite !== false
+        ? '<a class="dmh-btn" href="' + ui.href('import') + '" data-test="import">Import</a>'
+        : '<button type="button" class="dmh-btn" disabled data-test="import">Import</button>') +
       (built.edit && state.canWrite !== false
         ? '<a class="dmh-btn dmh-primary" href="' + ui.href('edit', 'new') + '" data-test="new-mapping">New mapping</a>'
         : '<button type="button" class="dmh-btn dmh-primary" disabled data-test="new-mapping">New mapping</button>') + '</div></header>' +
@@ -3557,6 +4074,27 @@
     } }
   ];
 
+  /** Import batches I submitted that wait or came back (FR-31). */
+  function myBatches(tab) {
+    var wf = tab.id === 'waiting' ? 'review' : tab.id === 'returned' ? 'returned' : null;
+    if (!wf) { return []; }
+    return [state.files.mappings.doc, state.files.master.doc].reduce(function (a, d) { return a.concat(model.list(d, 'imports')); }, [])
+      .filter(function (b) { return b.workflow === wf && same(b.submittedBy, state.user); });
+  }
+
+  function batchRowHtml(tab, b) {
+    var k = model.imports.kind(b.kind);
+    var extra = tab.id === 'returned' && b.reviewComment
+      ? '<div class="dmh-note dmh-note-bad" data-test="work-comment">' + esc(b.reviewComment.by || 'Reviewer') + ': ' + esc(b.reviewComment.text) + '</div>'
+      : '<div class="dmh-muted" data-test="with">With ' + esc((b.reviewers || []).join(', ') || 'no reviewer') + ' since ' + esc(ui.when(b.submittedAt)) + '</div>';
+    var acts = tab.id === 'waiting'
+      ? '<a class="dmh-btn" href="' + ui.href('review', b.id) + '">Open</a>'
+      : '<a class="dmh-btn dmh-primary" href="' + ui.href('import') + '" data-test="reimport">Import a corrected file</a>' +
+        '<button type="button" class="dmh-link" data-act="close-batch" data-batch="' + esc(b.id) + '" data-write>Close</button>';
+    return '<li class="dmh-work" data-map="' + esc(b.id) + '" data-test="work-item"><div><span class="dmh-mono">' + esc(b.id) + '</span> <b>' + esc(k.label) + ' import</b> ' +
+      '<span class="dmh-badge">Batch · ' + b.counts.importable + ' rows</span><div class="dmh-muted">' + esc(b.file) + '</div>' + extra + '</div><div class="dmh-actions">' + acts + '</div></li>';
+  }
+
   function items(tab) {
     return model.list(mappings(), 'mappings').filter(tab.pick).sort(function (a, b) {
       return String(b.updatedAt || '') < String(a.updatedAt || '') ? -1 : 1;
@@ -3591,23 +4129,34 @@
 
   screens.mywork = {
     count: function () {
-      return items(TABS[0]).length + items(TABS[1]).length;
+      return items(TABS[0]).length + items(TABS[1]).length + myBatches(TABS[1]).length;
     },
     render: function (main, route) {
       var tab = TABS.filter(function (t) { return t.id === route.id; })[0] || TABS[0];
       var tabs = TABS.map(function (t) {
         return '<a class="dmh-tab' + (t === tab ? ' dmh-tab-on' : '') + '" href="' + ui.href('mywork', t.id) + '" data-tab="' + t.id + '">' +
-          esc(t.label) + ' <span class="dmh-count">' + items(t).length + '</span></a>';
+          esc(t.label) + ' <span class="dmh-count">' + (items(t).length + myBatches(t).length) + '</span></a>';
       }).join('');
       var list = items(tab);
+      var bl = myBatches(tab);
       main.innerHTML = '<div class="dmh-page-head"><h1>My work</h1><p>Mappings you started or submitted.</p></div>' +
         '<div class="dmh-tabs" data-test="mywork-tabs">' + tabs + '</div>' +
         '<ul class="dmh-list dmh-worklist" data-test="mywork-list" data-tab="' + tab.id + '">' +
-        (list.length ? list.map(function (m) { return rowHtml(tab, m); }).join('') : '<li class="dmh-empty">Nothing here.</li>') + '</ul>';
+        (list.length + bl.length ? bl.map(function (b) { return batchRowHtml(tab, b); }).join('') + list.map(function (m) { return rowHtml(tab, m); }).join('')
+          : '<li class="dmh-empty">Nothing here.</li>') + '</ul>';
 
       main.onclick = function (e) {
         var b = e.target.closest('[data-act]');
         if (!b || b.disabled) { return; }
+        if (b.getAttribute('data-act') === 'close-batch') {
+          var id = b.getAttribute('data-batch');
+          var key = model.get(state.files.mappings.doc, 'imports', id) ? 'mappings' : 'master';
+          var bt = model.get(state.files[key].doc, 'imports', id);
+          var closed = model.clone(bt);
+          closed.workflow = 'closed';
+          ui.save(key, [ui.put('imports', closed, bt)], id + ' closed');
+          return;
+        }
         var m = model.get(mappings(), 'mappings', b.closest('[data-map]').getAttribute('data-map'));
         if (!m) { return; }
         if (b.getAttribute('data-act') === 'delete') {
@@ -3969,7 +4518,8 @@
  * first. For the selected item: what kind it is, who sent it and when, the
  * automatic checks, Current against Proposed for each part of the mapping,
  * and Approve & publish or Return with comment. Whoever submitted an item
- * cannot approve it (four eyes); they see Withdraw instead.
+ * cannot approve it (four eyes); they see Withdraw instead. Import batches
+ * (FR-31) wait here too and are approved or returned as a whole.
  *
  * Address: #dmh:review, #dmh:review/<mapping id>.
  */
@@ -3987,7 +4537,90 @@
   function mappings() { return state.files.mappings.doc; }
   function ctx() { return { master: master(), mappings: mappings(), config: config() }; }
 
+  var imp = model.imports;
+  function batches() { return imp.queue([mappings(), master()], state.user); }
   function queue() { return model.reviewQueue(mappings(), config(), state.user); }
+  /** Mappings, changes and import batches in one list, oldest first. */
+  function all() {
+    var list = queue().map(function (m) { return { id: m.id, at: model.proposed(m).submittedAt, m: m }; })
+      .concat(batches().map(function (b) { return { id: b.id, at: b.submittedAt, b: b }; }));
+    return list.sort(function (x, y) { return String(x.at || '') < String(y.at || '') ? -1 : String(x.at || '') > String(y.at || '') ? 1 : 0; });
+  }
+
+  function batchItemHtml(b, on) {
+    return '<li><a class="dmh-qitem' + (on ? ' dmh-qitem-on' : '') + '" href="' + ui.href('review', b.id) + '" data-test="queue-item" data-map="' + esc(b.id) + '">' +
+      '<span class="dmh-mono">' + esc(b.id) + '</span> <b>' + esc(imp.kind(b.kind).label) + ' import</b> ' +
+      '<span class="dmh-badge" data-test="kind">Batch</span>' +
+      '<span class="dmh-muted">' + b.counts.importable + ' rows · ' + esc(b.submittedBy || '') + ' · ' + esc(ui.when(b.submittedAt)) + '</span></a></li>';
+  }
+
+  function batchDetailHtml(b) {
+    var k = imp.kind(b.kind);
+    var c = b.counts;
+    var items = '';
+    if (b.kind === 'mappings') {
+      items = (b.items || []).map(function (it) {
+        var live = it.existing ? model.get(mappings(), 'mappings', it.existing) : null;
+        var diff = live ? model.diff(live, it.record, master(), config()).filter(function (r) { return r.changed; }).map(function (r) {
+          return '<tr class="dmh-changed" data-row="' + esc(r.label) + '"><th>' + esc(r.label) + '</th><td data-test="current">' + (r.current ? esc(r.current) : '—') +
+            '</td><td data-test="proposed">' + (r.proposed ? esc(r.proposed) : '—') + '</td></tr>';
+        }).join('') : '';
+        return '<li data-test="batch-item" data-field="' + esc(it.field) + '"><b>' + esc(it.field) + '</b> ' +
+          (live ? '<span class="dmh-badge dmh-badge-warn">Updates ' + esc(live.id) + '</span>' : '<span class="dmh-badge">New</span>') +
+          ' <span class="dmh-muted">lines ' + esc(it.lines.join(', ')) + '</span>' +
+          (diff ? '<table class="dmh-table dmh-diff" data-test="batch-diff"><thead><tr><th></th><th>Current</th><th>Proposed</th></tr></thead><tbody>' + diff + '</tbody></table>' : '') + '</li>';
+      }).join('');
+    } else {
+      items = (b.items || []).slice(0, 200).map(function (r) {
+        return '<li data-test="batch-item">' + esc(b.kind === 'tables' ? [r['Layer'], (r['Schema'] ? r['Schema'] + '.' : '') + r['Table'] + '.' + r['Column'], r['Data type']].join(' · ')
+          : r['Screen ID'] + ' › ' + r['Field label'] + ' (' + r.kindId + ')') + '</li>';
+      }).join('');
+    }
+    var errors = (b.errors || []).map(function (e) { return '<li>Line ' + e.line + ': ' + esc(e.reason) + '</li>'; }).join('');
+    return '<div class="dmh-card" data-test="review-item" data-map="' + esc(b.id) + '">' +
+      '<div class="dmh-eyebrow">Import batch · <span class="dmh-mono">' + esc(b.id) + '</span></div>' +
+      '<h2>' + esc(k.label) + ' from ' + esc(b.file) + '</h2>' +
+      '<p class="dmh-muted" data-test="sent">Sent by ' + esc(b.submittedBy) + ' ' + esc(ui.when(b.submittedAt)) + ' to ' + esc(b.reviewers.join(', ') || 'the reviewers') + '.</p>' +
+      '<table class="dmh-kv" data-test="batch-counts"><tr><th>Rows in file</th><td data-count="rows">' + c.rows + '</td></tr>' +
+      '<tr><th>' + (b.kind === 'mappings' ? 'New mappings' : 'Rows to add') + '</th><td data-count="new">' + c.newItems + '</td></tr>' +
+      (b.kind === 'mappings' ? '<tr><th>Updates to approved mappings</th><td data-count="updates">' + c.updates + '</td></tr>' : '') +
+      '<tr><th>Left out (errors)</th><td data-count="left-out">' + c.leftOut + '</td></tr></table>' +
+      '<h3>' + (b.kind === 'mappings' ? 'Mappings in this batch' : 'Rows in this batch') + '</h3><ul class="dmh-plain dmh-batchitems">' + items + '</ul>' +
+      (errors ? '<h3>Left out</h3><ul class="dmh-plain" data-test="batch-errors">' + errors + '</ul>' : '') +
+      actionsHtml(imp.canDecide(b, state.user), b.submittedBy) +
+      '<p class="dmh-muted">The batch is approved or returned as a whole.</p></div>';
+  }
+
+  function actionsHtml(can, submittedBy) {
+    var mineToo = String(submittedBy || '').toLowerCase() === String(state.user || '').toLowerCase();
+    return can.ok
+      ? '<div class="dmh-form">' + ui.row('Comment', 'comment', '<textarea name="comment" rows="3" data-test="comment"></textarea>', 'Required when you return it. Shown first to the submitter.') + '</div>' +
+        '<div class="dmh-form-actions"><button type="button" class="dmh-btn" data-act="return" data-test="return" data-write>Return with comment</button>' +
+        '<button type="button" class="dmh-btn dmh-primary" data-act="approve" data-test="approve" data-write>Approve &amp; publish</button></div>'
+      : '<p class="dmh-note" data-test="four-eyes">' + esc(can.why) + '.</p>' +
+        (mineToo ? '<div class="dmh-form-actions"><button type="button" class="dmh-btn" data-act="withdraw" data-test="withdraw" data-write>Withdraw</button></div>' : '');
+  }
+
+  function decideBatch(b, act) {
+    var now = new Date().toISOString();
+    var fileKey = imp.kind(b.kind).target;
+    if (act === 'approve') {
+      var ch = imp.approveChanges(b, { mappings: mappings(), master: master() }, state.user, now);
+      return ui.save(fileKey, ch.map(function (c) { return ui.put(c.coll, c.record, c.original); }), b.id + ' approved and published · ' + (ch.length - 1) + ' records');
+    }
+    if (act === 'return') {
+      var box = state.root.querySelector('[data-test=comment]');
+      var r = imp.returnWith(b, state.user, box ? box.value : '', now);
+      if (!r) {
+        var err = state.root.querySelector('[data-err=comment]');
+        if (err) { err.textContent = 'Write what has to change before you return it'; }
+        return Promise.resolve(false);
+      }
+      return ui.save(fileKey, [ui.put('imports', r, b)], b.id + ' returned to ' + b.submittedBy);
+    }
+    if (act === 'withdraw') { return ui.save(fileKey, [ui.put('imports', imp.withdraw(b), b)], b.id + ' withdrawn'); }
+    return Promise.resolve(false);
+  }
 
   function itemHtml(m, on) {
     var p = model.proposed(m);
@@ -4012,14 +4645,7 @@
       return '<tr class="' + (r.changed ? 'dmh-changed' : '') + '" data-row="' + esc(r.label) + '"' + (r.changed ? ' data-changed' : '') + '><th>' + esc(r.label) + '</th>' +
         (live ? '<td data-test="current">' + cell(r.current) + '</td>' : '') + '<td data-test="proposed">' + cell(r.proposed) + '</td></tr>';
     }).join('');
-    var can = model.canDecide(config(), m, state.user);
-    var mineToo = String(p.submittedBy || '').toLowerCase() === String(state.user || '').toLowerCase();
-    var actions = can.ok
-      ? '<div class="dmh-form">' + ui.row('Comment', 'comment', '<textarea name="comment" rows="3" data-test="comment"></textarea>', 'Required when you return it. Shown first to the submitter.') + '</div>' +
-        '<div class="dmh-form-actions"><button type="button" class="dmh-btn" data-act="return" data-test="return" data-write>Return with comment</button>' +
-        '<button type="button" class="dmh-btn dmh-primary" data-act="approve" data-test="approve" data-write>Approve &amp; publish</button></div>'
-      : '<p class="dmh-note" data-test="four-eyes">' + esc(can.why) + '.</p>' +
-        (mineToo ? '<div class="dmh-form-actions"><button type="button" class="dmh-btn" data-act="withdraw" data-test="withdraw" data-write>Withdraw</button></div>' : '');
+    var actions = actionsHtml(model.canDecide(config(), m, state.user), p.submittedBy);
     return '<div class="dmh-card" data-test="review-item" data-map="' + esc(m.id) + '">' +
       '<div class="dmh-eyebrow">' + (p.isChange ? 'Change to approved mapping' : 'New mapping') + ' · <span class="dmh-mono">' + esc(m.id) + '</span></div>' +
       '<h2>' + esc(p.field) + '</h2>' +
@@ -4060,22 +4686,23 @@
   screens.review = {
     /** Top-bar count: items this user can decide on (US-15 AC-1). */
     count: function () {
-      return queue().filter(function (m) { return model.canDecide(config(), m, state.user).ok; }).length;
+      return queue().filter(function (m) { return model.canDecide(config(), m, state.user).ok; }).length +
+        batches().filter(function (b) { return imp.canDecide(b, state.user).ok; }).length;
     },
     render: function (main, route) {
-      var list = queue();
-      var sel = list.filter(function (m) { return m.id === route.id; })[0] || list[0] || null;
+      var list = all();
+      var sel = list.filter(function (x) { return x.id === route.id; })[0] || list[0] || null;
       main.innerHTML = '<div class="dmh-page-head"><h1>Review queue</h1><p>New mappings and changes waiting for your decision, oldest first.</p></div>' +
         (list.length
           ? '<div class="dmh-split"><aside class="dmh-side"><ul class="dmh-list dmh-queue" data-test="queue">' +
-            list.map(function (m) { return itemHtml(m, sel && m.id === sel.id); }).join('') + '</ul></aside>' +
-            '<section class="dmh-detail">' + detailHtml(sel) + '</section></div>'
+            list.map(function (x) { return x.b ? batchItemHtml(x.b, sel && x.id === sel.id) : itemHtml(x.m, sel && x.id === sel.id); }).join('') + '</ul></aside>' +
+            '<section class="dmh-detail">' + (sel.b ? batchDetailHtml(sel.b) : detailHtml(sel.m)) + '</section></div>'
           : '<div class="dmh-placeholder" data-test="queue-empty"><h2>Nothing is waiting for your review</h2>' +
             '<p><a class="dmh-link" href="' + ui.href('search') + '">Search mappings</a></p></div>');
       main.onclick = function (e) {
         var b = e.target.closest('[data-act]');
         if (!b || b.disabled || !sel) { return; }
-        decide(sel, b.getAttribute('data-act'));
+        if (sel.b) { decideBatch(sel.b, b.getAttribute('data-act')); } else { decide(sel.m, b.getAttribute('data-act')); }
       };
     }
   };
@@ -4303,6 +4930,189 @@
             navigator.clipboard.writeText(text).then(function () { ui.toast('Message copied'); }, function () { ui.toast('Select the text and copy it', true); });
           } else { ui.toast('Select the text and copy it', true); }
         }
+      };
+    }
+  };
+}(window.DMH = window.DMH || {}));
+
+/* ==================== dmh-screen-import.js ==================== */
+
+/*
+ * dmh-screen-import.js — Data Mapping Hub · Bulk import (FR-28 to FR-31;
+ * US-13, US-14)
+ *
+ * Four steps: 1 pick a template and download it, 2 upload a filled file
+ * (CSV in this build) with "Update existing mappings", 3 check every row and
+ * fix what the hub can guess, 4 submit the importable rows as one batch for
+ * review. Error rows are left out and can be downloaded as an error report.
+ *
+ * Address: #dmh:import.
+ */
+(function (DMH) {
+  'use strict';
+
+  var model = DMH.model;
+  var imp = model.imports;
+  var ui = DMH.ui;
+  var state = DMH.state;
+  var esc = ui.esc;
+  var screens = DMH.screens = DMH.screens || {};
+
+  function master() { return state.files.master.doc; }
+  function config() { return state.files.config.doc; }
+  function mappings() { return state.files.mappings.doc; }
+  function ctx(s) { return { master: master(), config: config(), mappings: mappings(), update: !!s.update }; }
+
+  function st() {
+    if (!state.imp) { state.imp = { step: 1, kind: 'mappings', update: false, rows: null, file: '', filter: 'all', error: '' }; }
+    return state.imp;
+  }
+
+  function download(name, text) {
+    var blob = new Blob(['﻿' + text], { type: 'text/csv;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 0);
+  }
+
+  var LEVEL = { valid: 'Valid', warn: 'Warning', error: 'Error' };
+
+  function stepper(s) {
+    return '<ol class="dmh-impsteps" data-test="import-steps">' + ['Pick a template', 'Upload the file', 'Check and fix', 'Submit'].map(function (l, i) {
+      var n = i + 1;
+      return '<li class="' + (n === s.step ? 'dmh-on' : n < s.step ? 'dmh-done' : '') + '"><span class="dmh-step-n">' + n + '</span> ' + esc(l) + '</li>';
+    }).join('') + '</ol>';
+  }
+
+  function step1(s) {
+    var cards = imp.KINDS.map(function (k) {
+      return '<label class="dmh-impkind' + (s.kind === k.id ? ' dmh-on' : '') + '"><input type="radio" name="kind" value="' + k.id + '"' + (s.kind === k.id ? ' checked' : '') +
+        ' data-test="kind-' + k.id + '"> <b>' + esc(k.label) + '</b><span class="dmh-muted">' + esc(k.help) + '</span></label>';
+    }).join('');
+    return '<div class="dmh-card"><h2>1 · Pick a template</h2><div class="dmh-impkinds">' + cards + '</div>' +
+      '<p class="dmh-muted">The template lists the columns, the allowed values and one example row, taken from the current registers. Excel templates with drop-down lists come in the next build; this build reads CSV (Excel: Save as, CSV UTF-8).</p>' +
+      '<div class="dmh-form-actions"><button type="button" class="dmh-btn" data-act="template" data-test="download-template">Download template</button>' +
+      '<button type="button" class="dmh-btn dmh-primary" data-act="next" data-test="next">Next</button></div></div>';
+  }
+
+  function step2(s) {
+    var k = imp.kind(s.kind);
+    return '<div class="dmh-card"><h2>2 · Upload the ' + esc(k.label) + ' file</h2>' +
+      '<p><input type="file" accept=".csv,text/csv" data-test="file"></p>' +
+      (s.kind === 'mappings' ? '<label class="dmh-check"><input type="checkbox" data-test="update"' + (s.update ? ' checked' : '') + '> Update existing mappings when the business field already exists</label>' : '') +
+      (s.error ? '<p class="dmh-note dmh-note-bad" data-test="file-error">' + esc(s.error) + '</p>' : '') +
+      '<p class="dmh-muted">Up to ' + imp.MAX_ROWS + ' rows. Nothing is saved until you submit, and nothing goes live until a reviewer approves the batch.</p>' +
+      '<div class="dmh-form-actions"><button type="button" class="dmh-btn" data-act="back" data-test="back">Back</button></div></div>';
+  }
+
+  function step3(s) {
+    var k = imp.kind(s.kind);
+    var c = imp.counts(s.rows);
+    var tabs = [['all', 'All', c.all], ['valid', 'Valid', c.valid], ['warn', 'Warning', c.warn], ['error', 'Error', c.error]].map(function (t) {
+      return '<button type="button" class="dmh-tab' + (s.filter === t[0] ? ' dmh-tab-on' : '') + '" data-filter="' + t[0] + '" data-test="filter-' + t[0] + '">' +
+        esc(t[1]) + ' <span class="dmh-count" data-count="' + t[0] + '">' + t[2] + '</span></button>';
+    }).join('');
+    var show = k.columns.slice(0, s.kind === 'mappings' ? 10 : k.columns.length).filter(function (col) {
+      return s.kind !== 'mappings' || ['Description', 'Business owner', 'CR', 'Target release'].indexOf(col) === -1;
+    });
+    var rows = s.rows.filter(function (r) { return s.filter === 'all' || r.level === s.filter; }).slice(0, 500).map(function (r) {
+      return '<tr data-line="' + r.line + '" data-level="' + r.level + '" data-test="import-row"><td>' + r.line + '</td>' +
+        '<td><span class="dmh-badge ' + (r.level === 'valid' ? 'dmh-badge-ok' : r.level === 'warn' ? 'dmh-badge-warn' : 'dmh-badge-bad') + '">' + LEVEL[r.level] + '</span></td>' +
+        '<td>' + esc(r.reason) + (r.fix ? ' <button type="button" class="dmh-btn dmh-btn-sm" data-act="fix" data-line="' + r.line + '" data-test="fix">' + esc(r.fix.label) + '</button>' : '') + '</td>' +
+        show.map(function (col) { return '<td>' + esc(r[col]) + '</td>'; }).join('') + '</tr>';
+    }).join('');
+    return '<div class="dmh-card"><h2>3 · Check and fix · <span class="dmh-muted">' + esc(s.file) + '</span></h2>' +
+      '<p data-test="import-summary">' + c.all + ' rows: ' + c.valid + ' valid, ' + c.warn + ' with a warning, ' + c.error + ' with an error. ' +
+      (c.error ? 'Rows with an error are left out.' : '') + '</p>' +
+      '<div class="dmh-tabs" data-test="filters">' + tabs + '</div>' +
+      '<div class="dmh-scroll"><table class="dmh-table dmh-imptable" data-test="import-rows"><thead><tr><th>Line</th><th>Result</th><th>Reason</th>' +
+      show.map(function (col) { return '<th>' + esc(col) + '</th>'; }).join('') + '</tr></thead><tbody>' + (rows || '<tr><td colspan="9" class="dmh-muted">No rows here.</td></tr>') + '</tbody></table></div>' +
+      '<div class="dmh-form-actions"><button type="button" class="dmh-btn" data-act="back" data-test="back">Back</button>' +
+      (c.error ? '<button type="button" class="dmh-btn" data-act="errors" data-test="error-report">Download error report (' + c.error + ')</button>' : '') +
+      '<button type="button" class="dmh-btn dmh-primary" data-act="submit" data-test="submit-import" data-write' + (c.importable ? '' : ' disabled') + '>Submit ' + c.importable + ' row' + (c.importable === 1 ? '' : 's') + ' for review</button></div></div>';
+  }
+
+  function readFile(file) {
+    var s = st();
+    s.file = file.name;
+    s.error = '';
+    if (/\.xlsx?$/i.test(file.name)) {
+      s.error = 'Excel files come in the next build. In Excel use Save as, CSV UTF-8, and upload that file.';
+      DMH.app.render();
+      return;
+    }
+    var reader = new FileReader();
+    reader.onload = function () {
+      var parsed = imp.rowsOf(s.kind, imp.parseCsv(reader.result));
+      if (parsed.error) { s.error = parsed.error; DMH.app.render(); return; }
+      if (!parsed.rows.length) { s.error = 'The file has no rows under the header'; DMH.app.render(); return; }
+      s.rows = parsed.rows;
+      imp.check(s.kind, s.rows, ctx(s));
+      s.filter = 'all';
+      s.step = 3;
+      DMH.app.render();
+    };
+    reader.onerror = function () { s.error = 'The file could not be read'; DMH.app.render(); };
+    reader.readAsText(file);
+  }
+
+  function submit() {
+    var s = st();
+    var k = imp.kind(s.kind);
+    var c = ctx(s);
+    imp.check(s.kind, s.rows, c);   // the registers may have changed since the check
+    var docs = [mappings(), master()];
+    var now = new Date().toISOString();
+    var b = imp.batch(s.kind, s.rows, c, { id: imp.nextBatchId(docs), file: s.file, user: state.user, now: now });
+    b.reviewers = imp.reviewersFor(s.kind, b.items || [], config(), state.user);
+    var fileKey = k.target;
+    ui.save(fileKey, [ui.put('imports', b, null)], b.id + ' submitted for review: ' + b.counts.importable + ' rows').then(function (ok) {
+      if (!ok) { return; }
+      state.imp = null;
+      ui.go('review', b.id);
+    });
+  }
+
+  screens['import'] = {
+    render: function (main) {
+      var s = st();
+      var body = s.step === 1 ? step1(s) : s.step === 2 ? step2(s) : step3(s);
+      main.innerHTML = '<div class="dmh-page-head"><h1>Bulk import</h1><p>Load existing mapping sheets and register lists from a file. Every row is checked before anything is sent for review.</p></div>' +
+        stepper(s) + body;
+      main.onchange = function (e) {
+        if (e.target.name === 'kind') { s.kind = e.target.value; s.rows = null; DMH.app.render(); }
+        if (e.target.getAttribute('data-test') === 'update') {
+          s.update = e.target.checked;
+          if (s.rows) { imp.check(s.kind, s.rows, ctx(s)); DMH.app.render(); }
+        }
+        if (e.target.getAttribute('data-test') === 'file' && e.target.files[0]) { readFile(e.target.files[0]); }
+      };
+      main.onclick = function (e) {
+        var f = e.target.closest('[data-filter]');
+        if (f) { s.filter = f.getAttribute('data-filter'); DMH.app.render(); return; }
+        var b = e.target.closest('[data-act]');
+        if (!b || b.disabled) { return; }
+        var act = b.getAttribute('data-act');
+        var k = imp.kind(s.kind);
+        if (act === 'template') {
+          download('dmh-template-' + k.file + '.csv', imp.toCsv(imp.template(s.kind, master(), config())));
+          ui.toast('Template downloaded');
+        }
+        if (act === 'next') { s.step = 2; DMH.app.render(); }
+        if (act === 'back') { s.step = Math.max(1, s.step - 1); s.error = ''; DMH.app.render(); }
+        if (act === 'fix') {
+          var line = Number(b.getAttribute('data-line'));
+          var row = s.rows.filter(function (r) { return r.line === line; })[0];
+          if (row) { imp.applyFix(s.kind, row, ctx(s)); DMH.app.render(); }
+        }
+        if (act === 'errors') {
+          download(k.file + '-errors.csv', imp.toCsv(imp.errorReport(s.kind, s.rows)));
+          ui.toast('Error report downloaded');
+        }
+        if (act === 'submit') { submit(); }
       };
     }
   };

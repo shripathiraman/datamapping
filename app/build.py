@@ -26,6 +26,7 @@ OUT = "dmh-hub.js"
 # Screens of later increments are added here as they are built (PRD File Structure).
 SOURCES = [
     "dmh-model.js",
+    "dmh-import-model.js",
     "dmh-store.js",
     "dmh-ui.js",
     "dmh-screen-tables.js",
@@ -37,6 +38,7 @@ SOURCES = [
     "dmh-screen-mapping.js",
     "dmh-screen-review.js",
     "dmh-screen-impact.js",
+    "dmh-screen-import.js",
     "dmh-app.js",
 ]
 
