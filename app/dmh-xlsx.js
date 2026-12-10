@@ -22,6 +22,7 @@
   X.MAX_SHEET_ROW = 1048576;
   X.MAX_COLS = 200;                    // columns read per row (templates have 15 or fewer)
   var TOO_BIG = 'The file is too big to open';
+  var DAMAGED = 'The file is damaged: a part of it could not be unpacked';
 
   /* ------------------------------------------------------------------ */
   /* Bytes and text                                                      */
@@ -100,6 +101,7 @@
     for (var n = 0; n < count; n++) {
       if (p + 46 > bytes.length || u32(bytes, p) !== 0x02014b50) { throw new Error('bad zip directory'); }
       var method = u16(bytes, p + 10);
+      var crc = u32(bytes, p + 16);
       var csize = u32(bytes, p + 20);
       var size = u32(bytes, p + 24);
       var nameLen = u16(bytes, p + 28);
@@ -113,7 +115,7 @@
       if (start + csize > bytes.length) { throw new Error('bad zip entry'); }
       total += size;
       if (total > X.MAX_UNZIPPED) { throw new Error('too big'); }
-      out[name] = { method: method, size: size, data: bytes.subarray(start, start + csize) };
+      out[name] = { method: method, crc: crc, size: size, data: bytes.subarray(start, start + csize) };
     }
     return out;
   };
@@ -144,7 +146,7 @@
       });
     }
     return pump().catch(function (e) {
-      throw new Error(e.message === TOO_BIG ? TOO_BIG : 'The file is damaged: a part of it could not be unpacked');
+      throw new Error(e.message === TOO_BIG ? TOO_BIG : DAMAGED);
     });
   };
 
@@ -156,6 +158,8 @@
     return Promise.resolve().then(function () { return entry.method === 0 ? entry.data : inflate(entry.data, limit); }).then(function (b) {
       budget.left -= b.length;
       if (b.length > limit || budget.left < 0) { throw new Error(TOO_BIG); }
+      // a damaged part can still unpack to well-formed XML with changed values
+      if (X.crc32(b) !== entry.crc) { throw new Error(DAMAGED); }
       return b;
     });
   }

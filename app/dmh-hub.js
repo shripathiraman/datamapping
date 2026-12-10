@@ -1939,6 +1939,7 @@
   X.MAX_SHEET_ROW = 1048576;
   X.MAX_COLS = 200;                    // columns read per row (templates have 15 or fewer)
   var TOO_BIG = 'The file is too big to open';
+  var DAMAGED = 'The file is damaged: a part of it could not be unpacked';
 
   /* ------------------------------------------------------------------ */
   /* Bytes and text                                                      */
@@ -2017,6 +2018,7 @@
     for (var n = 0; n < count; n++) {
       if (p + 46 > bytes.length || u32(bytes, p) !== 0x02014b50) { throw new Error('bad zip directory'); }
       var method = u16(bytes, p + 10);
+      var crc = u32(bytes, p + 16);
       var csize = u32(bytes, p + 20);
       var size = u32(bytes, p + 24);
       var nameLen = u16(bytes, p + 28);
@@ -2030,7 +2032,7 @@
       if (start + csize > bytes.length) { throw new Error('bad zip entry'); }
       total += size;
       if (total > X.MAX_UNZIPPED) { throw new Error('too big'); }
-      out[name] = { method: method, size: size, data: bytes.subarray(start, start + csize) };
+      out[name] = { method: method, crc: crc, size: size, data: bytes.subarray(start, start + csize) };
     }
     return out;
   };
@@ -2061,7 +2063,7 @@
       });
     }
     return pump().catch(function (e) {
-      throw new Error(e.message === TOO_BIG ? TOO_BIG : 'The file is damaged: a part of it could not be unpacked');
+      throw new Error(e.message === TOO_BIG ? TOO_BIG : DAMAGED);
     });
   };
 
@@ -2073,6 +2075,8 @@
     return Promise.resolve().then(function () { return entry.method === 0 ? entry.data : inflate(entry.data, limit); }).then(function (b) {
       budget.left -= b.length;
       if (b.length > limit || budget.left < 0) { throw new Error(TOO_BIG); }
+      // a damaged part can still unpack to well-formed XML with changed values
+      if (X.crc32(b) !== entry.crc) { throw new Error(DAMAGED); }
       return b;
     });
   }
@@ -5555,8 +5559,13 @@
     s.file = file.name;
     s.error = '';
     s.sheet = '';
-    function fail(msg) { s.error = msg; DMH.app.render(); }
+    // a later file (or another template kind) makes this read stale: its result is dropped
+    s.readId = (s.readId || 0) + 1;
+    var readId = s.readId, kind = s.kind;
+    function current() { return state.imp === s && s.readId === readId && s.kind === kind; }
+    function fail(msg) { if (!current()) { return; } s.error = msg; DMH.app.render(); }
     function use(cells) {
+      if (!current()) { return; }
       var parsed = imp.rowsOf(s.kind, cells);
       if (parsed.error) { return fail(parsed.error); }
       if (!parsed.rows.length) { return fail('The file has no rows under the header'); }
@@ -5576,6 +5585,7 @@
       DMH.xlsx.read(new Uint8Array(reader.result)).then(function (sheets) {
         var picked = imp.pickSheet(s.kind, sheets);
         if (picked.error) { return fail(picked.error); }
+        if (!current()) { return; }
         s.sheet = picked.sheet;
         use(picked.cells);
       }, function (e) { fail(e.message || 'The file could not be read'); });
