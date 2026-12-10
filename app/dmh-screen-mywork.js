@@ -34,6 +34,27 @@
     } }
   ];
 
+  /** Import batches I submitted that wait or came back (FR-31). */
+  function myBatches(tab) {
+    var wf = tab.id === 'waiting' ? 'review' : tab.id === 'returned' ? 'returned' : null;
+    if (!wf) { return []; }
+    return [state.files.mappings.doc, state.files.master.doc].reduce(function (a, d) { return a.concat(model.list(d, 'imports')); }, [])
+      .filter(function (b) { return b.workflow === wf && same(b.submittedBy, state.user); });
+  }
+
+  function batchRowHtml(tab, b) {
+    var k = model.imports.kind(b.kind);
+    var extra = tab.id === 'returned' && b.reviewComment
+      ? '<div class="dmh-note dmh-note-bad" data-test="work-comment">' + esc(b.reviewComment.by || 'Reviewer') + ': ' + esc(b.reviewComment.text) + '</div>'
+      : '<div class="dmh-muted" data-test="with">With ' + esc((b.reviewers || []).join(', ') || 'no reviewer') + ' since ' + esc(ui.when(b.submittedAt)) + '</div>';
+    var acts = tab.id === 'waiting'
+      ? '<a class="dmh-btn" href="' + ui.href('review', b.id) + '">Open</a>'
+      : '<a class="dmh-btn dmh-primary" href="' + ui.href('import') + '" data-test="reimport">Import a corrected file</a>' +
+        '<button type="button" class="dmh-link" data-act="close-batch" data-batch="' + esc(b.id) + '" data-write>Close</button>';
+    return '<li class="dmh-work" data-map="' + esc(b.id) + '" data-test="work-item"><div><span class="dmh-mono">' + esc(b.id) + '</span> <b>' + esc(k.label) + ' import</b> ' +
+      '<span class="dmh-badge">Batch · ' + b.counts.importable + ' rows</span><div class="dmh-muted">' + esc(b.file) + '</div>' + extra + '</div><div class="dmh-actions">' + acts + '</div></li>';
+  }
+
   function items(tab) {
     return model.list(mappings(), 'mappings').filter(tab.pick).sort(function (a, b) {
       return String(b.updatedAt || '') < String(a.updatedAt || '') ? -1 : 1;
@@ -68,23 +89,34 @@
 
   screens.mywork = {
     count: function () {
-      return items(TABS[0]).length + items(TABS[1]).length;
+      return items(TABS[0]).length + items(TABS[1]).length + myBatches(TABS[1]).length;
     },
     render: function (main, route) {
       var tab = TABS.filter(function (t) { return t.id === route.id; })[0] || TABS[0];
       var tabs = TABS.map(function (t) {
         return '<a class="dmh-tab' + (t === tab ? ' dmh-tab-on' : '') + '" href="' + ui.href('mywork', t.id) + '" data-tab="' + t.id + '">' +
-          esc(t.label) + ' <span class="dmh-count">' + items(t).length + '</span></a>';
+          esc(t.label) + ' <span class="dmh-count">' + (items(t).length + myBatches(t).length) + '</span></a>';
       }).join('');
       var list = items(tab);
+      var bl = myBatches(tab);
       main.innerHTML = '<div class="dmh-page-head"><h1>My work</h1><p>Mappings you started or submitted.</p></div>' +
         '<div class="dmh-tabs" data-test="mywork-tabs">' + tabs + '</div>' +
         '<ul class="dmh-list dmh-worklist" data-test="mywork-list" data-tab="' + tab.id + '">' +
-        (list.length ? list.map(function (m) { return rowHtml(tab, m); }).join('') : '<li class="dmh-empty">Nothing here.</li>') + '</ul>';
+        (list.length + bl.length ? bl.map(function (b) { return batchRowHtml(tab, b); }).join('') + list.map(function (m) { return rowHtml(tab, m); }).join('')
+          : '<li class="dmh-empty">Nothing here.</li>') + '</ul>';
 
       main.onclick = function (e) {
         var b = e.target.closest('[data-act]');
         if (!b || b.disabled) { return; }
+        if (b.getAttribute('data-act') === 'close-batch') {
+          var id = b.getAttribute('data-batch');
+          var key = model.get(state.files.mappings.doc, 'imports', id) ? 'mappings' : 'master';
+          var bt = model.get(state.files[key].doc, 'imports', id);
+          var closed = model.clone(bt);
+          closed.workflow = 'closed';
+          ui.save(key, [ui.put('imports', closed, bt)], id + ' closed');
+          return;
+        }
         var m = model.get(mappings(), 'mappings', b.closest('[data-map]').getAttribute('data-map'));
         if (!m) { return; }
         if (b.getAttribute('data-act') === 'delete') {
