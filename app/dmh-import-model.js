@@ -104,6 +104,71 @@
     return out;
   };
 
+  function sorted(list) { return list.filter(function (v, i) { return v && list.indexOf(v) === i; }).sort(function (a, b) { return lower(a) < lower(b) ? -1 : lower(a) > lower(b) ? 1 : 0; }); }
+
+  /**
+   * The drop-down lists of the Excel template (FR-29): [{ column, title, values }],
+   * taken from the current registers. A list with no values gets no drop-down.
+   */
+  imp.templateLists = function (kindId, master, configDoc) {
+    var domains = model.list(configDoc, 'domains').map(function (d) { return d.name; });
+    var tables = model.list(master, 'tables').filter(function (t) { return !t.retired; });
+    var screens = model.list(master, 'screens').filter(function (x) { return !x.retired; }).map(function (x) { return x.id; });
+    var yn = ['Y', 'N'];
+    if (kindId === 'mappings') {
+      return [
+        { column: 'Domain', values: sorted(domains) },
+        { column: 'Layer', values: ['Application DB', 'DWH DB', 'Extraction', 'Screen'] },
+        { column: 'Table or screen ID', title: 'Table or screen ID (registered)', values: sorted(tables.map(model.tableName)).concat(sorted(screens)) },
+        { column: 'Used as', values: USED_AS.slice() },
+        { column: 'Job', values: sorted(model.list(configDoc, 'jobs').map(function (j) { return j.name; })) }
+      ];
+    }
+    if (kindId === 'tables') {
+      return [
+        { column: 'Layer', values: ['Application DB', 'DWH DB', 'Extraction'] },
+        { column: 'Key', values: yn },
+        { column: 'Nullable', values: yn }
+      ];
+    }
+    return [
+      { column: 'Screen ID', title: 'Screen ID (registered)', values: sorted(screens) },
+      { column: 'Kind', values: model.FIELD_KINDS.slice() }
+    ];
+  };
+
+  /** The Excel template: the header and example row of template(), the lists, and a short how-to. */
+  imp.templateSpec = function (kindId, master, configDoc) {
+    var k = imp.kind(kindId);
+    var rows = imp.template(kindId, master, configDoc).filter(function (r) { return !/^#/.test(String(r[0])); });
+    return {
+      sheet: k.label,
+      rows: rows,
+      lists: imp.templateLists(kindId, master, configDoc),
+      help: [
+        k.label + ' template · Data Mapping Hub',
+        k.help,
+        'Fill the first sheet. Row 2 is an example: change it or delete it.',
+        'Columns with a drop-down take a value from the Allowed values sheet. Pasted values are not checked by Excel; the hub checks every row when you upload.',
+        'Up to ' + imp.MAX_ROWS + ' rows. Upload the file as it is (.xlsx). Nothing goes live until a reviewer approves the batch.'
+      ]
+    };
+  };
+
+  /**
+   * The sheet of a workbook to import: the one named like the template, else the first
+   * visible sheet whose header fits. sheets: [{ name, hidden, cells }]. Returns { cells, sheet } or { error }.
+   */
+  imp.pickSheet = function (kindId, sheets) {
+    var k = imp.kind(kindId);
+    var visible = sheets.filter(function (s) { return !s.hidden; });
+    if (!visible.length) { return { error: 'The workbook has no sheets' }; }
+    var named = visible.filter(function (s) { return lower(s.name) === lower(k.label); })[0];
+    var fits = visible.filter(function (s) { return !imp.rowsOf(kindId, s.cells).error; })[0];
+    var s = named || fits || visible[0];
+    return { cells: s.cells, sheet: s.name };
+  };
+
   /* ------------------------------------------------------------------ */
   /* Reading and checking rows (FR-30)                                   */
   /* ------------------------------------------------------------------ */
@@ -111,7 +176,7 @@
   /** Rows of a parsed file as objects by template column. Comment rows (#...) are skipped. */
   imp.rowsOf = function (kindId, cells) {
     var k = imp.kind(kindId);
-    if (!cells.length) { return { error: 'The file is empty' }; }
+    if (!cells.length || !cells[0].length) { return { error: 'The file is empty' }; }
     var head = cells[0].map(function (h) { return lower(h).replace(/\s*\*$/, ''); });
     var idx = {};
     k.columns.forEach(function (c) { idx[c] = head.indexOf(lower(c)); });
@@ -119,7 +184,7 @@
     if (missing.length) { return { error: 'This is not the ' + k.label + ' template: column ' + missing.join(', ') + ' is missing' }; }
     var rows = [];
     for (var i = 1; i < cells.length; i++) {
-      if (/^#/.test(trim(cells[i][0]))) { continue; }
+      if (/^#/.test(trim(cells[i][0])) || !cells[i].some(function (c) { return trim(c) !== ''; })) { continue; }
       var o = { line: i + 1 };
       k.columns.forEach(function (c) { o[c] = idx[c] === -1 ? '' : trim(cells[i][idx[c]]); });
       rows.push(o);
