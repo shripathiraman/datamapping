@@ -1515,7 +1515,7 @@
   /** Rows of a parsed file as objects by template column. Comment rows (#...) are skipped. */
   imp.rowsOf = function (kindId, cells) {
     var k = imp.kind(kindId);
-    if (!cells.length || !cells[0].length) { return { error: 'The file is empty' }; }
+    if (!cells.length || !cells[0] || !cells[0].length) { return { error: 'The file is empty' }; }
     var head = cells[0].map(function (h) { return lower(h).replace(/\s*\*$/, ''); });
     var idx = {};
     k.columns.forEach(function (c) { idx[c] = head.indexOf(lower(c)); });
@@ -1523,7 +1523,7 @@
     if (missing.length) { return { error: 'This is not the ' + k.label + ' template: column ' + missing.join(', ') + ' is missing' }; }
     var rows = [];
     for (var i = 1; i < cells.length; i++) {
-      if (/^#/.test(trim(cells[i][0])) || !cells[i].some(function (c) { return trim(c) !== ''; })) { continue; }
+      if (!cells[i] || /^#/.test(trim(cells[i][0])) || !cells[i].some(function (c) { return trim(c) !== ''; })) { continue; }
       var o = { line: i + 1 };
       k.columns.forEach(function (c) { o[c] = idx[c] === -1 ? '' : trim(cells[i][idx[c]]); });
       rows.push(o);
@@ -2129,15 +2129,19 @@
     return String(parseFloat(n.toPrecision(15)));
   }
 
-  /** The rows of a sheet's XML as arrays of text. Row i of the result is sheet row i + 1 (blank rows are []). */
+  /**
+   * The rows of a sheet's XML as arrays of text. Row i of the result is sheet row i + 1.
+   * Blank rows are holes (the array is sparse), so a sheet whose rows are far apart costs
+   * nothing. Reading stops once there are more filled rows than an import may have, which
+   * is enough for the row limit to be reported; no filled row before that is dropped.
+   */
   X.sheetCells = function (xml, shared) {
     var rows = [];
     var rowRe = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g, rm;
-    var next = 1;
+    var next = 1, filled = 0;
     while ((rm = rowRe.exec(xml))) {
       var rNum = Number(attr(rm[1], 'r')) || next;
       next = rNum + 1;
-      if (rNum > X.MAX_DATA_ROWS + 1000) { break; }
       var cells = [];
       var cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g, cm, col = 0;
       while ((cm = cellRe.exec(rm[2] || ''))) {
@@ -2157,8 +2161,10 @@
         cells[col] = text;
         col += 1;
       }
-      while (rows.length < rNum - 1) { rows.push([]); }
+      if (!cells.some(function (c) { return c !== ''; })) { continue; }
       rows[rNum - 1] = cells;
+      filled += 1;
+      if (filled > X.MAX_DATA_ROWS + 1) { break; }
     }
     return rows;
   };

@@ -176,7 +176,7 @@
   /** Rows of a parsed file as objects by template column. Comment rows (#...) are skipped. */
   imp.rowsOf = function (kindId, cells) {
     var k = imp.kind(kindId);
-    if (!cells.length || !cells[0].length) { return { error: 'The file is empty' }; }
+    if (!cells.length || !cells[0] || !cells[0].length) { return { error: 'The file is empty' }; }
     var head = cells[0].map(function (h) { return lower(h).replace(/\s*\*$/, ''); });
     var idx = {};
     k.columns.forEach(function (c) { idx[c] = head.indexOf(lower(c)); });
@@ -184,7 +184,7 @@
     if (missing.length) { return { error: 'This is not the ' + k.label + ' template: column ' + missing.join(', ') + ' is missing' }; }
     var rows = [];
     for (var i = 1; i < cells.length; i++) {
-      if (/^#/.test(trim(cells[i][0])) || !cells[i].some(function (c) { return trim(c) !== ''; })) { continue; }
+      if (!cells[i] || /^#/.test(trim(cells[i][0])) || !cells[i].some(function (c) { return trim(c) !== ''; })) { continue; }
       var o = { line: i + 1 };
       k.columns.forEach(function (c) { o[c] = idx[c] === -1 ? '' : trim(cells[i][idx[c]]); });
       rows.push(o);

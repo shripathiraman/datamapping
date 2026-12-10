@@ -581,12 +581,23 @@ testAsync('FR-28 Excel upload: deflated parts, shared strings, numbers, gaps and
     ['xl/worksheets/sheet1.xml', s1], ['xl/worksheets/sheet2.xml', s2]].map(function (f) { return deflated(f[0], f[1]); });
   var bytes = deflatedZip(files);
   return X.read(bytes, zlib.inflateRawSync).then(function (sheets) {
-    eq(sheets[1].cells, [['Screen ID', 'Field label', 'Kind', 'Position'], ['DWA-COM-01', 'A & B', '', '3'], [], ['DWA-COM-01', '', 'TRUE', '0.3'], []]);
+    var c = sheets[1].cells;
+    eq([c.length, c[0], c[1], 2 in c, c[3]], [4, ['Screen ID', 'Field label', 'Kind', 'Position'], ['DWA-COM-01', 'A & B', '', '3'], false, ['DWA-COM-01', '', 'TRUE', '0.3']]);
     var picked = imp.pickSheet('fields', sheets);
     eq(picked.sheet, 'Fields', 'the sheet whose header fits');
     var rows = imp.rowsOf('fields', picked.cells).rows;
     eq(rows.map(function (r) { return r.line; }), [2, 4], 'blank rows skipped, Excel row numbers kept');
   });
+});
+
+test('FR-28 Rows far down an Excel sheet are read, and too many filled rows still hit the limit', function () {
+  var row = function (r, v) { return '<row r="' + r + '"><c r="A' + r + '" t="inlineStr"><is><t>' + v + '</t></is></c></row>'; };
+  var head = '<row r="1"><c r="A1" t="inlineStr"><is><t>Screen ID</t></is></c><c r="B1" t="inlineStr"><is><t>Field label</t></is></c></row>';
+  var far = X.sheetCells('<sheetData>' + head + row(2, 'S1') + row(9000, 'S2') + row(1048576, 'S3') + '</sheetData>', []);
+  eq(imp.rowsOf('fields', far).rows.map(function (r) { return r.line; }), [2, 9000, 1048576]);
+  var many = [head];
+  for (var r = 2; r <= 5003; r++) { many.push(row(r * 3, 'S')); }
+  ok(/limit is 5000/.test(imp.rowsOf('fields', X.sheetCells('<sheetData>' + many.join('') + '</sheetData>', [])).error), 'over the limit');
 });
 
 test('FR-28 A file that is not a ZIP is refused with a message', function () {
