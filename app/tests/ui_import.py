@@ -1,12 +1,16 @@
 """
 tests/ui_import.py — browser tests of Epic D, bulk import (US-13, US-14,
 FR-28 to FR-31) and the review of an import batch (US-15 AC-6). Uses the sample
-data of make_dummy.py and CSV files made here.
+data of make_dummy.py and CSV and .xlsx files made here.
 
 Run: python3 tests/ui_import.py   (add a word to run only tests whose name has it)
 """
+import io
 import os
+import re
 import sys
+import zipfile
+from xml.sax.saxutils import escape
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import make_dummy  # noqa: E402  (sample data only; nothing is written)
@@ -34,6 +38,60 @@ def mapping_file(sep=","):
     return text.replace(",", sep) if sep != "," else text
 
 
+def xlsx_bytes(sheets):
+    """An .xlsx made the way Excel makes one: deflated parts, shared strings, numbers as numbers.
+    sheets: [(name, rows)] where rows are lists of text."""
+    strings, index = [], {}
+
+    def sst(v):
+        if v not in index:
+            index[v] = len(strings)
+            strings.append(v)
+        return index[v]
+
+    def col(i):
+        s = ""
+        i += 1
+        while i:
+            i, m = divmod(i - 1, 26)
+            s = chr(65 + m) + s
+        return s
+
+    parts = {}
+    for n, (name, rows) in enumerate(sheets, 1):
+        xml = []
+        for r, row in enumerate(rows, 1):
+            cells = []
+            for c, v in enumerate(row):
+                if v == "":
+                    continue
+                ref = "%s%d" % (col(c), r)
+                if re.fullmatch(r"-?[0-9]+(\.[0-9]+)?", v):
+                    cells.append('<c r="%s"><v>%s</v></c>' % (ref, v))
+                else:
+                    cells.append('<c r="%s" t="s"><v>%d</v></c>' % (ref, sst(v)))
+            xml.append('<row r="%d">%s</row>' % (r, "".join(cells)))
+        parts["xl/worksheets/sheet%d.xml" % n] = '<?xml version="1.0"?><worksheet><sheetData>%s</sheetData></worksheet>' % "".join(xml)
+    parts["xl/sharedStrings.xml"] = '<?xml version="1.0"?><sst>%s</sst>' % "".join(
+        '<si><t xml:space="preserve">%s</t></si>' % escape(v) for v in strings)
+    parts["xl/workbook.xml"] = '<?xml version="1.0"?><workbook><sheets>%s</sheets></workbook>' % "".join(
+        '<sheet name="%s" sheetId="%d" r:id="rId%d"/>' % (escape(name), n, n) for n, (name, _) in enumerate(sheets, 1))
+    parts["xl/_rels/workbook.xml.rels"] = '<?xml version="1.0"?><Relationships>%s</Relationships>' % "".join(
+        '<Relationship Id="rId%d" Target="worksheets/sheet%d.xml"/>' % (n, n) for n in range(1, len(sheets) + 1))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, text in parts.items():
+            z.writestr(name, text)
+    return buf.getvalue()
+
+
+def csv_rows(text):
+    return [line.split(",") for line in text.strip().split("\r\n")]
+
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
 def upload(app, text, kind="mappings", name="mappings.csv", update=False):
     app.open(make_dummy.attachments(), user=ME, hash="#dmh:import")
     app.page.check("[data-test=kind-%s]" % kind)
@@ -42,7 +100,9 @@ def upload(app, text, kind="mappings", name="mappings.csv", update=False):
     app.settle()
     if update:
         app.page.check("[data-test=update]")
-    app.page.set_input_files("[data-test=file]", files=[{"name": name, "mimeType": "text/csv", "buffer": text.encode("utf-8")}])
+    data = text if isinstance(text, bytes) else text.encode("utf-8")
+    mime = XLSX if name.endswith(".xlsx") else "text/csv"
+    app.page.set_input_files("[data-test=file]", files=[{"name": name, "mimeType": mime, "buffer": data}])
     app.page.wait_for_selector("[data-test=import-rows], [data-test=file-error]", timeout=5000)
     app.settle()
 
@@ -55,11 +115,11 @@ def recs(app, file, coll):
     return app.records(file, coll)
 
 
-@test("US-13 AC-1 The Mappings template downloads with the columns, the allowed values and an example row")
+@test("US-13 AC-1 The CSV template downloads with the columns, the allowed values and an example row")
 def _(app):
     app.open(make_dummy.attachments(), user=ME, hash="#dmh:import")
     with app.page.expect_download() as d:
-        app.page.click("[data-test=download-template]")
+        app.page.click("[data-test=download-template-csv]")
     with open(d.value.path(), encoding="utf-8-sig") as f:
         text = f.read()
     check(d.value.suggested_filename == "dmh-template-mappings.csv", d.value.suggested_filename)
@@ -218,6 +278,89 @@ def _(app):
     gov.wait_toast("approved and published")
     fields = [f for f in recs(gov, MS, "screenFields") if f["screen"] == "DWA-INV-02"]
     check(len(fields) == 14, len(fields))
+
+
+@test("US-13 AC-1 The Excel template has drop-down lists for domains, layers, registered tables, Used as and jobs")
+def _(app):
+    app.open(make_dummy.attachments(), user=ME, hash="#dmh:import")
+    with app.page.expect_download() as d:
+        app.page.click("[data-test=download-template]")
+    check(d.value.suggested_filename == "dmh-template-mappings.xlsx", d.value.suggested_filename)
+    with zipfile.ZipFile(d.value.path()) as z:
+        wb = z.read("xl/workbook.xml").decode()
+        sheet = z.read("xl/worksheets/sheet1.xml").decode()
+        lists = z.read("xl/worksheets/sheet2.xml").decode()
+    check(re.findall(r'<sheet name="([^"]+)"', wb) == ["Mappings", "Allowed values", "How to fill"], wb)
+    drops = dict((m[1], m[0]) for m in re.findall(r'sqref="([A-Z]+)2:[A-Z]+5001"[^>]*><formula1>(List_[A-Za-z_]+)<', sheet))
+    check(drops == {"List_Domain": "B", "List_Layer": "G", "List_Table_or_screen_ID": "H", "List_Used_as": "J", "List_Job": "O"}, drops)
+    for word in ("Investor", "Application DB", "APP_A.COMMITMENT", "DWA-COM-01", "Join key"):
+        check(">%s<" % word in lists, word)
+    check(">Example field<" in sheet and ">Business field<" in sheet, "header and example row")
+
+
+@test("US-13 AC-1 The downloaded Excel template uploads as it is: the example row is checked")
+def _(app):
+    app.open(make_dummy.attachments(), user=ME, hash="#dmh:import")
+    with app.page.expect_download() as d:
+        app.page.click("[data-test=download-template]")
+    with open(d.value.path(), "rb") as f:
+        data = f.read()
+    upload(app, data, name="dmh-template-mappings.xlsx")
+    check(count(app, "all") == "1" and "Example field" in app.text("[data-test=import-rows]"), app.text("[data-test=import-rows]"))
+    check("sheet Mappings" in app.text("[data-test=import-file]"), app.text("[data-test=import-file]"))
+
+
+@test("US-13 AC-2 The 48-row file as an Excel workbook (notes sheet first) gives the same result as CSV")
+def _(app):
+    rows = csv_rows(mapping_file())
+    upload(app, xlsx_bytes([("Notes", [["Loaded from the old team sheet"]]), ("Old mappings", rows)]), name="old.xlsx")
+    check((count(app, "all"), count(app, "valid"), count(app, "warn"), count(app, "error")) == ("48", "45", "1", "2"),
+          app.text("[data-test=filters]"))
+    check("sheet Old mappings" in app.text("[data-test=import-file]"), app.text("[data-test=import-file]"))
+    lines = [r.get_attribute("data-line") for r in app.page.query_selector_all("[data-test=import-row][data-level=error]")]
+    check(lines == ["48", "49"], lines)
+
+
+@test("US-14 Screens & fields from Excel: a number in Position is read as text")
+def _(app):
+    rows = [["Screen ID", "Field label", "Kind", "Position"], ["DWA-COM-01", "Excel field", "Column", "7"]]
+    upload(app, xlsx_bytes([("Screens & fields", rows)]), kind="fields", name="fields.xlsx")
+    check(count(app, "valid") == "1", app.text("[data-test=import-rows]"))
+    check("7" in app.page.query_selector("[data-test=import-row]").inner_text(), "position 7")
+
+
+@test("FR-28 An old .xls file or a broken .xlsx gets a message, not a crash")
+def _(app):
+    upload(app, b"\xd0\xcf\x11\xe0 old excel", name="old.xls")
+    check("Only .xlsx and .csv" in app.text("[data-test=file-error]"), app.text("body")[:300])
+    app.page.set_input_files("[data-test=file]", files=[{"name": "broken.xlsx", "mimeType": XLSX, "buffer": b"not a zip at all"}])
+    app.page.wait_for_function("document.querySelector('[data-test=file-error]') && /not an .xlsx/.test(document.querySelector('[data-test=file-error]').textContent)")
+
+
+@test("FR-28 A zip bomb (a part that unpacks far past the size it claims) is stopped with a message")
+def _(app):
+    data = bytearray(xlsx_bytes([("Mappings", [["Business field", "Domain"]])]))
+    with zipfile.ZipFile(io.BytesIO(bytes(data))) as z:
+        names = z.namelist()
+    # rebuild with a 60 MB sheet, then make the ZIP claim it is 1 KB
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(bytes(data))) as src, zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for n in names:
+            text = src.read(n)
+            if n == "xl/worksheets/sheet1.xml":
+                text = text.replace(b"</sheetData>", b"</sheetData>" + b" " * (60 * 1024 * 1024))
+            z.writestr(n, text)
+    bomb = bytearray(buf.getvalue())
+    at = 0
+    while True:
+        at = bomb.find(b"PK\x01\x02", at)
+        if at < 0:
+            break
+        bomb[at + 24:at + 28] = (1024).to_bytes(4, "little")
+        at += 4
+    upload(app, bytes(bomb), name="bomb.xlsx")
+    app.page.wait_for_function("document.querySelector('[data-test=file-error]') && /too big/.test(document.querySelector('[data-test=file-error]').textContent)",
+                               timeout=20000)
 
 
 if __name__ == "__main__":

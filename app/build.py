@@ -27,6 +27,7 @@ OUT = "dmh-hub.js"
 SOURCES = [
     "dmh-model.js",
     "dmh-import-model.js",
+    "dmh-xlsx.js",
     "dmh-store.js",
     "dmh-ui.js",
     "dmh-screen-tables.js",

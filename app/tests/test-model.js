@@ -530,5 +530,149 @@ test('FR-28 to FR-31 Import: CSV quotes and semicolons, row checks, fix, batch, 
   ok(imp.rowsOf('mappings', [['Wrong', 'Header']]).error, 'wrong template');
 });
 
-console.log('\n' + passed + ' passed, ' + failed + ' failed');
-process.exit(failed ? 1 : 0);
+var X = require(path.join(__dirname, '..', 'dmh-xlsx.js'));
+var zlib = require('zlib');
+var pending = [];
+
+/** A test that returns a promise; counted when it settles. */
+function testAsync(name, fn) {
+  pending.push(Promise.resolve().then(fn).then(function () { passed++; console.log('PASS  ' + name); },
+    function (e) { failed++; console.log('FAIL  ' + name + '\n      ' + e.message); }));
+}
+
+test('xlsx: column letters, CRC-32', function () {
+  eq([X.colName(0), X.colName(25), X.colName(26), X.colName(701), X.colName(702)], ['A', 'Z', 'AA', 'ZZ', 'AAA']);
+  eq([X.colIndex('A'), X.colIndex('AA'), X.colIndex('AAA')], [0, 26, 702]);
+  eq(X.crc32(new TextEncoder().encode('123456789')).toString(16), 'cbf43926');
+});
+
+testAsync('FR-29 Excel template: drop-downs from the registers, example row, and it reads back', function () {
+  var spec = imp.templateSpec('mappings', WM, CONFIG);
+  eq(spec.rows.length, 2, 'header and example, no comment row');
+  var lists = imp.templateLists('mappings', WM, CONFIG);
+  eq(lists.map(function (l) { return l.column; }), ['Domain', 'Layer', 'Table or screen ID', 'Used as', 'Job']);
+  ok(lists[2].values.indexOf('APP_A.COMMITMENT') !== -1, 'registered tables listed');
+  var bytes = X.template(spec);
+  var entries = X.unzipEntries(bytes);
+  var sheet1 = new TextDecoder().decode(entries['xl/worksheets/sheet1.xml'].data);
+  ok(/<dataValidation type="list"[^>]*sqref="B2:B5001"[^>]*><formula1>List_Domain<\/formula1>/.test(sheet1), 'Domain drop-down');
+  ok(/sqref="J2:J5001"/.test(sheet1), 'Used as drop-down');
+  return X.read(bytes, zlib.inflateRawSync).then(function (sheets) {
+    eq(sheets.map(function (s) { return s.name; }), ['Mappings', 'Allowed values', 'How to fill']);
+    eq(sheets[0].cells[0], spec.rows[0]);
+    eq(sheets[1].cells[0][3], 'Used as');
+    eq(sheets[1].cells.slice(1).map(function (r) { return r[3]; }).filter(Boolean), ['Value shown', 'Calc input', 'Join key', 'Filter']);
+    eq(imp.pickSheet('mappings', sheets).sheet, 'Mappings');
+  });
+});
+
+testAsync('FR-28 Excel upload: deflated parts, shared strings, numbers, gaps and blank rows', function () {
+  var wb = '<workbook><sheets><sheet name="Read me" sheetId="1" r:id="rId1"/><sheet name="Fields" sheetId="2" r:id="rId2"/></sheets></workbook>';
+  var rels = '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="/xl/worksheets/sheet2.xml"/></Relationships>';
+  var sst = '<sst><si><t>Screen ID</t></si><si><r><t>Field </t></r><r><t>label</t></r><rPh><t>x</t></rPh></si><si><t>Kind</t></si><si><t>Position</t></si>' +
+    '<si><t>DWA-COM-01</t></si><si><t>A &amp; B</t></si></sst>';
+  var s1 = '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Notes only</t></is></c></row></sheetData></worksheet>';
+  var s2 = '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c></row>' +
+    '<row r="2"><c r="A2" t="s"><v>4</v></c><c r="B2" t="s"><v>5</v></c><c r="D2"><v>3</v></c></row>' +
+    '<row r="4"><c r="A4" t="s"><v>4</v></c><c r="D4"><v>0.30000000000000004</v></c><c r="C4" t="b"><v>1</v></c></row><row r="5"/></sheetData></worksheet>';
+  function deflated(name, text) { var d = zlib.deflateRawSync(Buffer.from(text)); return { name: name, method: 8, data: d }; }
+  // a ZIP with deflated entries: zip() stores, so patch the method by building entries by hand
+  var files = [['xl/workbook.xml', wb], ['xl/_rels/workbook.xml.rels', rels], ['xl/sharedStrings.xml', sst],
+    ['xl/worksheets/sheet1.xml', s1], ['xl/worksheets/sheet2.xml', s2]].map(function (f) { return deflated(f[0], f[1]); });
+  var bytes = deflatedZip(files);
+  return X.read(bytes, zlib.inflateRawSync).then(function (sheets) {
+    var c = sheets[1].cells;
+    eq([c.length, c[0], c[1], 2 in c, c[3]], [4, ['Screen ID', 'Field label', 'Kind', 'Position'], ['DWA-COM-01', 'A & B', '', '3'], false, ['DWA-COM-01', '', 'TRUE', '0.3']]);
+    var picked = imp.pickSheet('fields', sheets);
+    eq(picked.sheet, 'Fields', 'the sheet whose header fits');
+    var rows = imp.rowsOf('fields', picked.cells).rows;
+    eq(rows.map(function (r) { return r.line; }), [2, 4], 'blank rows skipped, Excel row numbers kept');
+  });
+});
+
+test('FR-28 Rows far down an Excel sheet are read, and too many filled rows still hit the limit', function () {
+  var row = function (r, v) { return '<row r="' + r + '"><c r="A' + r + '" t="inlineStr"><is><t>' + v + '</t></is></c></row>'; };
+  var head = '<row r="1"><c r="A1" t="inlineStr"><is><t>Screen ID</t></is></c><c r="B1" t="inlineStr"><is><t>Field label</t></is></c></row>';
+  var far = X.sheetCells('<sheetData>' + head + row(2, 'S1') + row(9000, 'S2') + row(1048576, 'S3') + '</sheetData>', []);
+  eq(imp.rowsOf('fields', far).rows.map(function (r) { return r.line; }), [2, 9000, 1048576]);
+  var many = [head];
+  for (var r = 2; r <= 5003; r++) { many.push(row(r * 3, 'S')); }
+  ok(/limit is 5000/.test(imp.rowsOf('fields', X.sheetCells('<sheetData>' + many.join('') + '</sheetData>', [])).error), 'over the limit');
+  var withNotes = [head, row(2, '# note'), row(3, '# note'), row(4, '# note')];
+  for (var n = 5; n < 5005; n++) { withNotes.push(row(n, 'S')); }
+  eq(imp.rowsOf('fields', X.sheetCells('<sheetData>' + withNotes.join('') + '</sheetData>', [])).rows.length, 5000, 'comment rows do not use up the limit');
+});
+
+testAsync('FR-28 A part that unpacks to more than it says (zip bomb) is refused', function () {
+  var bytes = deflatedZip([{ name: 'xl/workbook.xml', data: zlib.deflateRawSync(Buffer.from('<workbook/>')) }]);
+  var asked = null;
+  return X.read(bytes, function (d, limit) { asked = limit; return new Uint8Array(X.MAX_UNZIPPED + 1); }).then(function () { throw new Error('should fail'); },
+    function (e) { eq([e.message, asked], ['The file is too big to open', X.MAX_UNZIPPED]); });
+});
+
+test('FR-28 A row number past Excel\'s last row is refused, not scanned', function () {
+  var threw = null;
+  try { X.sheetCells('<sheetData><row r="4294967295"><c r="A4294967295"><v>1</v></c></row></sheetData>', []); } catch (e) { threw = e.message; }
+  ok(/row number Excel does not allow/.test(threw), threw);
+});
+
+test('FR-28 Cells far to the right (near column XFD) are not read', function () {
+  var c = X.sheetCells('<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c><c r="XFD1"><v>1</v></c></row></sheetData>', []);
+  eq(c[0], ['a']);
+});
+
+testAsync('FR-28 Once the size budget is spent, no further part is unpacked', function () {
+  var parts = ['xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/sharedStrings.xml'];
+  var bytes = deflatedZip(parts.map(function (n) { return { name: n, data: zlib.deflateRawSync(Buffer.from('<x/>')) }; }));
+  var calls = 0;
+  return X.read(bytes, function () { calls++; return new Uint8Array(calls === 1 ? X.MAX_UNZIPPED : 1); }).then(function () { throw new Error('should fail'); },
+    function (e) { eq([calls, e.message], [1, 'The file is too big to open']); });
+});
+
+testAsync('FR-28 Parts are unpacked one at a time, each against what is left of the size budget', function () {
+  var parts = ['xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/sharedStrings.xml'];
+  var bytes = deflatedZip(parts.map(function (n) { return { name: n, data: zlib.deflateRawSync(Buffer.from('<x/>')) }; }));
+  var running = 0, most = 0, limits = [];
+  return X.read(bytes, function (d, limit) {
+    running++; most = Math.max(most, running); limits.push(limit);
+    return new Promise(function (res) { setTimeout(function () { running--; res(new Uint8Array(20 * 1024 * 1024)); }, 5); });
+  }).then(function () { throw new Error('should fail'); }, function (e) {
+    eq([most, e.message], [1, 'The file is too big to open']);
+    eq(limits, [X.MAX_UNZIPPED, X.MAX_UNZIPPED - 20 * 1024 * 1024, X.MAX_UNZIPPED - 40 * 1024 * 1024]);
+  });
+});
+
+testAsync('FR-28 A browser without raw DEFLATE gets a message, not an uncaught error', function () {
+  var bytes = deflatedZip([{ name: 'xl/workbook.xml', data: zlib.deflateRawSync(Buffer.from('<workbook/>')) }]);
+  return X.read(bytes, function () { throw new Error(X.NO_INFLATE); }).then(function () { throw new Error('should fail'); },
+    function (e) { eq(e.message, X.NO_INFLATE); });
+});
+
+test('FR-28 A file that is not a ZIP is refused with a message', function () {
+  var threw = null;
+  try { X.unzipEntries(new TextEncoder().encode('Business field,Domain\n')); } catch (e) { threw = e.message; }
+  eq(threw, 'not a zip');
+});
+
+/** A ZIP whose entries are already deflated (method 8), as Excel writes them. */
+function deflatedZip(files) {
+  var parts = [], central = [], off = 0;
+  files.forEach(function (f) {
+    var name = Buffer.from(f.name);
+    var lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(8, 8);
+    lh.writeUInt32LE(f.data.length, 18); lh.writeUInt16LE(name.length, 26);
+    var ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(8, 10);
+    ch.writeUInt32LE(f.data.length, 20); ch.writeUInt32LE(f.data.length * 4, 24); ch.writeUInt16LE(name.length, 28); ch.writeUInt32LE(off, 42);
+    parts.push(lh, name, f.data); central.push(ch, name);
+    off += 30 + name.length + f.data.length;
+  });
+  var cd = Buffer.concat(central);
+  var end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(off, 16);
+  return new Uint8Array(Buffer.concat(parts.concat([cd, end])));
+}
+
+Promise.all(pending).then(function () {
+  console.log('\n' + passed + ' passed, ' + failed + ' failed');
+  process.exit(failed ? 1 : 0);
+});

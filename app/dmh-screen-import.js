@@ -3,7 +3,7 @@
  * US-13, US-14)
  *
  * Four steps: 1 pick a template and download it, 2 upload a filled file
- * (CSV in this build) with "Update existing mappings", 3 check every row and
+ * (.xlsx or .csv) with "Update existing mappings", 3 check every row and
  * fix what the hub can guess, 4 submit the importable rows as one batch for
  * review. Error rows are left out and can be downloaded as an error report.
  *
@@ -29,8 +29,8 @@
     return state.imp;
   }
 
-  function download(name, text) {
-    var blob = new Blob(['﻿' + text], { type: 'text/csv;charset=utf-8' });
+  function download(name, data, mime) {
+    var blob = mime ? new Blob([data], { type: mime }) : new Blob(['﻿' + data], { type: 'text/csv;charset=utf-8' });
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = name;
@@ -54,15 +54,16 @@
         ' data-test="kind-' + k.id + '"> <b>' + esc(k.label) + '</b><span class="dmh-muted">' + esc(k.help) + '</span></label>';
     }).join('');
     return '<div class="dmh-card"><h2>1 · Pick a template</h2><div class="dmh-impkinds">' + cards + '</div>' +
-      '<p class="dmh-muted">The template lists the columns, the allowed values and one example row, taken from the current registers. Excel templates with drop-down lists come in the next build; this build reads CSV (Excel: Save as, CSV UTF-8).</p>' +
-      '<div class="dmh-form-actions"><button type="button" class="dmh-btn" data-act="template" data-test="download-template">Download template</button>' +
+      '<p class="dmh-muted">The Excel template has the columns, one example row, and drop-down lists taken from the current registers (domains, layers, registered tables and screens, Used as, jobs). A CSV template is there for other tools.</p>' +
+      '<div class="dmh-form-actions"><button type="button" class="dmh-btn" data-act="template" data-test="download-template">Download Excel template</button>' +
+      '<button type="button" class="dmh-btn" data-act="template-csv" data-test="download-template-csv">CSV template</button>' +
       '<button type="button" class="dmh-btn dmh-primary" data-act="next" data-test="next">Next</button></div></div>';
   }
 
   function step2(s) {
     var k = imp.kind(s.kind);
     return '<div class="dmh-card"><h2>2 · Upload the ' + esc(k.label) + ' file</h2>' +
-      '<p><input type="file" accept=".csv,text/csv" data-test="file"></p>' +
+      '<p><input type="file" accept=".xlsx,.csv,text/csv,' + DMH.xlsx.MIME + '" data-test="file"></p>' +
       (s.kind === 'mappings' ? '<label class="dmh-check"><input type="checkbox" data-test="update"' + (s.update ? ' checked' : '') + '> Update existing mappings when the business field already exists</label>' : '') +
       (s.error ? '<p class="dmh-note dmh-note-bad" data-test="file-error">' + esc(s.error) + '</p>' : '') +
       '<p class="dmh-muted">Up to ' + imp.MAX_ROWS + ' rows. Nothing is saved until you submit, and nothing goes live until a reviewer approves the batch.</p>' +
@@ -85,7 +86,7 @@
         '<td>' + esc(r.reason) + (r.fix ? ' <button type="button" class="dmh-btn dmh-btn-sm" data-act="fix" data-line="' + r.line + '" data-test="fix">' + esc(r.fix.label) + '</button>' : '') + '</td>' +
         show.map(function (col) { return '<td>' + esc(r[col]) + '</td>'; }).join('') + '</tr>';
     }).join('');
-    return '<div class="dmh-card"><h2>3 · Check and fix · <span class="dmh-muted">' + esc(s.file) + '</span></h2>' +
+    return '<div class="dmh-card"><h2>3 · Check and fix · <span class="dmh-muted" data-test="import-file">' + esc(s.file) + (s.sheet ? ' · sheet ' + esc(s.sheet) : '') + '</span></h2>' +
       '<p data-test="import-summary">' + c.all + ' rows: ' + c.valid + ' valid, ' + c.warn + ' with a warning, ' + c.error + ' with an error. ' +
       (c.error ? 'Rows with an error are left out.' : '') + '</p>' +
       '<div class="dmh-tabs" data-test="filters">' + tabs + '</div>' +
@@ -100,24 +101,34 @@
     var s = st();
     s.file = file.name;
     s.error = '';
-    if (/\.xlsx?$/i.test(file.name)) {
-      s.error = 'Excel files come in the next build. In Excel use Save as, CSV UTF-8, and upload that file.';
-      DMH.app.render();
-      return;
-    }
-    var reader = new FileReader();
-    reader.onload = function () {
-      var parsed = imp.rowsOf(s.kind, imp.parseCsv(reader.result));
-      if (parsed.error) { s.error = parsed.error; DMH.app.render(); return; }
-      if (!parsed.rows.length) { s.error = 'The file has no rows under the header'; DMH.app.render(); return; }
+    s.sheet = '';
+    function fail(msg) { s.error = msg; DMH.app.render(); }
+    function use(cells) {
+      var parsed = imp.rowsOf(s.kind, cells);
+      if (parsed.error) { return fail(parsed.error); }
+      if (!parsed.rows.length) { return fail('The file has no rows under the header'); }
       s.rows = parsed.rows;
       imp.check(s.kind, s.rows, ctx(s));
       s.filter = 'all';
       s.step = 3;
       DMH.app.render();
+    }
+    if (/\.(xls|xlsm|xlsb|ods)$/i.test(file.name)) {
+      return fail('Only .xlsx and .csv files can be read. In Excel use Save as, Excel Workbook (.xlsx), and upload that file.');
+    }
+    var isXlsx = /\.xlsx$/i.test(file.name);
+    var reader = new FileReader();
+    reader.onload = function () {
+      if (!isXlsx) { return use(imp.parseCsv(reader.result)); }
+      DMH.xlsx.read(new Uint8Array(reader.result)).then(function (sheets) {
+        var picked = imp.pickSheet(s.kind, sheets);
+        if (picked.error) { return fail(picked.error); }
+        s.sheet = picked.sheet;
+        use(picked.cells);
+      }, function (e) { fail(e.message || 'The file could not be read'); });
     };
-    reader.onerror = function () { s.error = 'The file could not be read'; DMH.app.render(); };
-    reader.readAsText(file);
+    reader.onerror = function () { fail('The file could not be read'); };
+    if (isXlsx) { reader.readAsArrayBuffer(file); } else { reader.readAsText(file); }
   }
 
   function submit() {
@@ -159,8 +170,12 @@
         var act = b.getAttribute('data-act');
         var k = imp.kind(s.kind);
         if (act === 'template') {
+          download('dmh-template-' + k.file + '.xlsx', DMH.xlsx.template(imp.templateSpec(s.kind, master(), config())), DMH.xlsx.MIME);
+          ui.toast('Excel template downloaded');
+        }
+        if (act === 'template-csv') {
           download('dmh-template-' + k.file + '.csv', imp.toCsv(imp.template(s.kind, master(), config())));
-          ui.toast('Template downloaded');
+          ui.toast('CSV template downloaded');
         }
         if (act === 'next') { s.step = 2; DMH.app.render(); }
         if (act === 'back') { s.step = Math.max(1, s.step - 1); s.error = ''; DMH.app.render(); }
