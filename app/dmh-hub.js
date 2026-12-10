@@ -16,6 +16,7 @@
  *   dmh-screen-search.js
  *   dmh-screen-mapping.js
  *   dmh-screen-review.js
+ *   dmh-screen-impact.js
  *   dmh-app.js
  */
 
@@ -1036,6 +1037,233 @@
       sourceScreens: sourceScreens, app: app, dwh: dwh, ext: ext, portalScreens: portalScreens,
       derived: nSrc > 1, summary: parts.join(' → ')
     };
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Impact analysis (FR-21 to FR-24; US-17 to US-20)                     */
+  /* ------------------------------------------------------------------ */
+
+  /** Types of change (FR-23): they change the wording and the checks, never which mappings are found. */
+  model.CHANGE_TYPES = [
+    { id: 'type', label: 'Change data type or length', verb: 'changing the data type of', effect: 'values may be cut off or fail to load' },
+    { id: 'rename', label: 'Rename', verb: 'renaming', effect: 'every reference to the old name has to be updated' },
+    { id: 'logic', label: 'Change logic', verb: 'changing the logic of', effect: 'the values shown may change' },
+    { id: 'remove', label: 'Remove', verb: 'removing', effect: 'these mappings break and the values disappear' },
+    { id: 'incident', label: 'Incident / failure', verb: 'a failure of', effect: 'the values shown may be wrong or out of date' }
+  ];
+  model.changeType = function (id) {
+    return model.CHANGE_TYPES.filter(function (c) { return c.id === id; })[0] || model.CHANGE_TYPES[0];
+  };
+
+  /** Every object impact analysis can start from, for the picker (FR-21): [{ key, kind, label, ... }]. */
+  model.impactObjects = function (master, configDoc) {
+    var out = [];
+    model.list(master, 'tables').forEach(function (t) {
+      out.push({ key: 'table:' + t.id, kind: 'table', table: t.id, label: model.tableName(t), layer: t.layer });
+      (t.columns || []).forEach(function (c) {
+        out.push({ key: 'column:' + t.id + '|' + c.id, kind: 'column', table: t.id, column: c.id, label: model.tableName(t) + '.' + c.name, layer: t.layer, type: c.type });
+      });
+    });
+    model.list(master, 'screens').forEach(function (s) {
+      var a = model.app(configDoc, s.app);
+      out.push({ key: 'screen:' + s.id, kind: 'screen', screen: s.id, label: s.id + ' ' + s.name, role: a ? a.role : 'portal' });
+    });
+    model.list(master, 'screenFields').forEach(function (f) {
+      var s = model.get(master, 'screens', f.screen);
+      var a = s ? model.app(configDoc, s.app) : null;
+      out.push({ key: 'field:' + f.id, kind: 'field', field: f.id, screen: f.screen, label: f.screen + ' › ' + f.label, role: a ? a.role : 'portal' });
+    });
+    model.list(configDoc, 'jobs').forEach(function (j) {
+      out.push({ key: 'job:' + j.id, kind: 'job', job: j.id, label: j.name || j.id });
+    });
+    return out;
+  };
+
+  /**
+   * One pasted line to register objects (US-19 AC-1): SCHEMA.TABLE.COLUMN,
+   * TABLE.COLUMN, a table, a screen ID, a field ID or a job name. Case and
+   * spaces are ignored; TABLE.COLUMN can match the same names in several layers.
+   */
+  model.matchObjects = function (text, objects) {
+    var q = upper(text).replace(/\s+/g, '');
+    if (!q) { return []; }
+    return objects.filter(function (o) {
+      var l = upper(o.label).replace(/\s+/g, '');
+      if (o.kind === 'column' || o.kind === 'table') {
+        var short = l.indexOf('.') !== -1 ? l.slice(l.indexOf('.') + 1) : l;
+        return l === q || short === q || l.replace('.', '_') === q;
+      }
+      if (o.kind === 'screen') { return upper(o.screen) === q; }
+      if (o.kind === 'field') { return upper(o.field) === q; }
+      if (o.kind === 'job') { return l === q || upper(o.job) === q; }
+      return false;
+    });
+  };
+
+  var USED = { 'Join key': 'via join key', 'Filter': 'via filter', 'Calc input': 'as calculation input', 'Value shown': 'as source' };
+
+  /**
+   * Where one start object touches one mapping: [{ layer, how, ref }] or [].
+   * Uses the live version of each mapping (decided 9 Dec 2026).
+   */
+  function touches(m, o, master) {
+    var hits = [];
+    function col(r) { return o.kind === 'table' ? r.table === o.table : r.table === o.table && r.column === o.column; }
+    if (o.kind === 'table' || o.kind === 'column') {
+      (m.app || []).filter(filled).forEach(function (r) {
+        if (col(r)) { hits.push({ layer: 'APP_DB', how: USED[r.usedAs] || 'as source', ref: r }); }
+        if (r.joinsTo && col(r.joinsTo)) { hits.push({ layer: 'APP_DB', how: 'via join key', ref: r.joinsTo }); }
+      });
+      (m.dwh || []).filter(filled).forEach(function (r) { if (col(r)) { hits.push({ layer: 'DWH', how: 'as DWH target', ref: r }); } });
+      (m.ext || []).filter(filled).forEach(function (r) { if (col(r)) { hits.push({ layer: 'EXTRACT', how: 'as extraction target', ref: r }); } });
+    }
+    if (o.kind === 'job') {
+      (m.ext || []).filter(filled).forEach(function (r) { if (r.job === o.job) { hits.push({ layer: 'EXTRACT', how: 'loaded by the job', ref: r }); } });
+    }
+    if (o.kind === 'screen' || o.kind === 'field') {
+      [].concat(m.appFields || [], m.portalFields || []).forEach(function (fid) {
+        var f = model.get(master, 'screenFields', fid);
+        if (o.kind === 'field' ? fid === o.field : f && f.screen === o.screen) {
+          hits.push({ layer: 'SCREEN', how: 'shown on ' + (f ? f.label : fid), field: fid });
+        }
+      });
+    }
+    return hits;
+  }
+
+  /** Direction from the start objects (FR-22): downstream, upstream or both. */
+  model.impactDirection = function (objects) {
+    var down = false, up = false;
+    objects.forEach(function (o) {
+      if (o.kind === 'screen' || o.kind === 'field') {
+        if (o.role === 'source') { down = true; up = true; } else { up = true; }
+      } else { down = true; }
+    });
+    return down && up ? 'Upstream and downstream' : up ? 'Upstream' : 'Downstream';
+  };
+
+  /**
+   * Impact analysis (FR-21 to FR-24). opts: { objects: [impactObjects item],
+   * change: CHANGE_TYPES id, newType: 'DECIMAL(20,4)' (optional, Change data type) }.
+   * Returns { direction, change, rows: [{ m, status, domain, owner, via, layers,
+   * dev: [{ layer, name, type, usedAs, changing, mismatch }], mismatches }],
+   * owners, portal: [{ screen, screenName, fields: [label] }], jobs, objects,
+   * mismatchCount, nothing }.
+   */
+  model.impact = function (mapDoc, master, configDoc, opts) {
+    var objs = opts.objects || [];
+    var change = model.changeType(opts.change);
+    var newType = change.id === 'type' && opts.newType ? model.parseType(opts.newType) : null;
+    var rows = [];
+    var owners = {}, portal = {}, jobs = {}, retest = {};
+    model.list(mapDoc, 'mappings').forEach(function (m) {
+      var via = [];
+      objs.forEach(function (o) {
+        touches(m, o, master).forEach(function (h) { via.push({ object: o.label, objectKey: o.key, layer: h.layer, how: h.how, ref: h.ref, field: h.field }); });
+      });
+      if (!via.length) { return; }
+      var dom = model.get(configDoc, 'domains', m.domain);
+      var lin = model.lineage(m, master, configDoc);
+      function isStart(i) {
+        return via.some(function (v) {
+          return v.ref && v.ref.table === i.table && (v.ref.column === i.column || objs.some(function (o) { return o.kind === 'table' && o.table === i.table; }));
+        });
+      }
+      // Developer view (FR-24): the type at each layer, the changing column marked, mismatches flagged along the path.
+      var dev = [];
+      function typeAt(i) { return isStart(i) && newType ? newType : model.parseType(i.type); }
+      lin.app.concat(lin.dwh, lin.ext).forEach(function (i) {
+        dev.push({ layer: i.layer, name: i.name, type: isStart(i) && newType ? opts.newType + ' (now ' + (i.type || '?') + ')' : i.type,
+          usedAs: i.usedAs || (i.layer === 'DWH' ? i.transform : i.rule) || '', changing: isStart(i), mismatch: '' });
+      });
+      var dwhItem = lin.dwh[0];
+      var n = 0;
+      if (dwhItem) {
+        var dwhRow = dev[lin.app.length];
+        lin.app.forEach(function (i, k) {
+          if (i.usedAs !== 'Value shown') { return; }
+          var why = model.typeMismatch(typeAt(i), typeAt(dwhItem));
+          if (why) { dev[k].mismatch = why; n++; }
+        });
+        lin.ext.forEach(function (i, k) {
+          var why = model.typeMismatch(typeAt(dwhItem), typeAt(i));
+          if (why) { dev[lin.app.length + lin.dwh.length + k].mismatch = why; n++; }
+        });
+        if (dwhRow && newType && isStart(dwhItem)) { dwhRow.changing = true; }
+      }
+      dev.forEach(function (d) { if (d.mismatch) { d.mismatch = d.mismatch.replace(/may cut values$/, 'values can be cut off'); } });
+      // What is reached: downstream of the shallowest start point, or the sources when coming from a portal screen.
+      var shallow = via.reduce(function (a, v) { return Math.min(a, { APP_DB: 1, DWH: 2, EXTRACT: 3, SCREEN: 4 }[v.layer] || 9); }, 9);
+      var fromScreen = via.every(function (v) { return v.layer === 'SCREEN'; });
+      var sourceScreen = fromScreen && objs.some(function (o) { return (o.kind === 'screen' || o.kind === 'field') && o.role === 'source'; });
+      var layers = [];
+      if (fromScreen) {
+        layers = ['Application DB', 'DWH', 'Extraction'];
+        if (sourceScreen) { layers.push('Portal screens'); }
+      } else {
+        if (shallow <= 1) { layers.push('DWH'); }
+        if (shallow <= 2) { layers.push('Extraction'); }
+        layers.push('Portal screens');
+      }
+      // Portal screens reached: from a portal screen only the fields started from; otherwise every portal field of the mapping.
+      var touchedFields = via.filter(function (v) { return v.layer === 'SCREEN'; }).map(function (v) { return v.field; });
+      lin.portalScreens.forEach(function (f) {
+        if (fromScreen && !sourceScreen && touchedFields.indexOf(f.field) === -1) { return; }
+        var p = portal[f.screen] = portal[f.screen] || { screen: f.screen, screenName: f.screenName, fields: [], mappings: [] };
+        if (p.fields.indexOf(f.label) === -1) { p.fields.push(f.label); }
+        if (p.mappings.indexOf(m.id) === -1) { p.mappings.push(m.id); }
+      });
+      // Jobs to re-run: the job started from, the jobs of the extraction columns started from, or every job of the mapping.
+      var startJobs = objs.filter(function (o) { return o.kind === 'job'; }).map(function (o) { return o.job; });
+      var extHit = via.filter(function (v) { return v.layer === 'EXTRACT'; }).map(function (v) { return v.ref; });
+      lin.ext.forEach(function (i, k) {
+        var r = (m.ext || []).filter(filled)[k];
+        var take = startJobs.length ? startJobs.indexOf(i.job) !== -1 : shallow === 3 ? extHit.indexOf(r) !== -1 : true;
+        if (!take) { return; }
+        if (i.job) { var j = model.get(configDoc, 'jobs', i.job); jobs[i.job] = j ? j : { id: i.job, name: i.job }; }
+        if (!fromScreen) { retest[i.name] = 'extraction column'; }
+      });
+      if (!fromScreen && shallow <= 2) { lin.dwh.forEach(function (i) { retest[i.name] = 'DWH column'; }); }
+      if (dom) { owners[dom.owner || dom.name] = dom.name; }
+      rows.push({ m: m, status: model.status(m, master), domain: dom ? dom.name : '', owner: dom ? dom.owner : '', via: via,
+        layers: layers, dev: dev, mismatches: n });
+    });
+    rows.sort(function (a, b) { return lower(a.m.field) < lower(b.m.field) ? -1 : 1; });
+    var portalList = Object.keys(portal).sort().map(function (k) { return portal[k]; });
+    var jobList = Object.keys(jobs).sort().map(function (k) { var j = jobs[k]; return { id: j.id, name: j.name || j.id, when: j.schedule ? model.scheduleText(j.schedule) : '' }; });
+    return {
+      direction: model.impactDirection(objs), change: change, rows: rows,
+      owners: Object.keys(owners).sort().map(function (o) { return { owner: o, domain: owners[o] }; }),
+      portal: portalList, jobs: jobList,
+      retest: Object.keys(retest).sort().map(function (k) { return { kind: retest[k], name: k }; }),
+      mismatchCount: rows.reduce(function (a, r) { return a + r.mismatches; }, 0),
+      nothing: !rows.length
+    };
+  };
+
+  /** Draft message to portal users (FR-24 Operations view, US-18 AC-3). */
+  model.portalMessage = function (res, startLabel) {
+    if (!res.portal.length) { return ''; }
+    var lines = res.portal.map(function (p) { return '- ' + p.screenName + ' (' + p.screen + '): ' + p.fields.join(', '); });
+    var when = res.jobs.length ? 'Values refresh with the next run of ' + res.jobs.map(function (j) { return j.name + (j.when ? ' (' + j.when + ')' : ''); }).join(', ') + '.' : '';
+    var head = res.change.id === 'incident'
+      ? 'Because of a problem with ' + startLabel + ', the following values on the portal may be wrong or out of date:'
+      : 'Because of a planned change (' + res.change.label.toLowerCase() + ' of ' + startLabel + '), the following values on the portal may change:';
+    var close = res.change.id === 'incident' ? 'We will let you know when this is resolved.' : 'We will let you know when the change is live.';
+    return [head, ''].concat(lines, ['', when, close]).filter(function (l, i, a) { return l !== '' || a[i - 1] !== ''; }).join('\n');
+  };
+
+  /** Test checklist as CSV (US-20 AC-3). */
+  model.checklistCsv = function (res) {
+    function q(s) { s = String(s == null ? '' : s); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+    var out = [['What', 'Name', 'Why', 'Done'].join(',')];
+    res.jobs.forEach(function (j) { out.push([q('Job to re-run'), q(j.name), q(j.when), ''].join(',')); });
+    res.retest.forEach(function (r) { out.push([q(r.kind.charAt(0).toUpperCase() + r.kind.slice(1) + ' to check'), q(r.name), '', ''].join(',')); });
+    res.rows.forEach(function (r) {
+      r.dev.filter(function (d) { return d.mismatch; }).forEach(function (d) { out.push([q('Type mismatch'), q(d.name), q(d.mismatch), ''].join(',')); });
+    });
+    res.portal.forEach(function (p) { out.push([q('Portal screen to check'), q(p.screen + ' ' + p.screenName), q(p.fields.join('; ')), ''].join(',')); });
+    return out.join('\r\n') + '\r\n';
   };
 
   /* ------------------------------------------------------------------ */
@@ -3702,7 +3930,7 @@
         (m.description ? '<p>' + esc(m.description) + '</p>' : '') +
         (m.cr ? '<p class="dmh-muted">' + esc(m.cr) + (m.targetRelease ? ' · target ' + esc(m.targetRelease) : '') + '</p>' : '') + '</div>' +
         '<div class="dmh-head-actions">' + editBtn +
-        '<button type="button" class="dmh-btn" disabled title="Impact analysis comes in a later increment" data-test="see-impact">See impact</button>' +
+        '<a class="dmh-btn" href="' + ui.href('impact', m.id) + '" data-test="see-impact">See impact</a>' +
         '<button type="button" class="dmh-btn" data-act="copy" data-test="copy-link">Copy link</button></div></div>' + bar +
         '<div class="dmh-card"><h2>End-to-end lineage</h2><p class="dmh-muted" data-test="summary">' + esc(lin.summary) + '</p>' +
         '<div class="dmh-lineage" data-test="lineage">' + cols + '</div></div>' +
@@ -3848,6 +4076,233 @@
         var b = e.target.closest('[data-act]');
         if (!b || b.disabled || !sel) { return; }
         decide(sel, b.getAttribute('data-act'));
+      };
+    }
+  };
+}(window.DMH = window.DMH || {}));
+
+/* ==================== dmh-screen-impact.js ==================== */
+
+/*
+ * dmh-screen-impact.js — Data Mapping Hub · Impact analysis (FR-21 to FR-24;
+ * US-17, US-18, US-19 AC-1/2, US-20)
+ *
+ * Start from one or more tables, columns, screens, fields or jobs (picked from
+ * the registers or pasted as a list), choose the type of change, and see every
+ * affected mapping in three views: BA (mappings, domains, owners to inform),
+ * Developer (type at each layer, mismatches, jobs and objects to retest, CSV
+ * checklist) and Operations (portal screens, when it shows, a draft message).
+ * Only recorded mappings are checked, and the live version of each.
+ *
+ * Address: #dmh:impact, #dmh:impact/<mapping id> (start from that mapping's columns).
+ */
+(function (DMH) {
+  'use strict';
+
+  var model = DMH.model;
+  var ui = DMH.ui;
+  var state = DMH.state;
+  var esc = ui.esc;
+  var screens = DMH.screens = DMH.screens || {};
+
+  function master() { return state.files.master.doc; }
+  function config() { return state.files.config.doc; }
+  function mappings() { return state.files.mappings.doc; }
+
+  var VIEWS = [{ id: 'ba', label: 'BA view' }, { id: 'dev', label: 'Developer view' }, { id: 'ops', label: 'Operations view' }];
+
+  function st() {
+    if (!state.impact) { state.impact = { keys: [], change: 'type', newType: '', view: 'ba', unmatched: [], from: null }; }
+    return state.impact;
+  }
+
+  function objects() { return model.impactObjects(master(), config()); }
+  function byKey(all) { var o = {}; all.forEach(function (x) { o[x.key] = x; }); return o; }
+
+  /** "See impact" from a mapping page: its recorded columns (FR-11). */
+  function fromMapping(id) {
+    var m = model.get(mappings(), 'mappings', id);
+    var s = st();
+    s.from = id;
+    s.keys = [];
+    if (!m) { return; }
+    [].concat(m.app || [], m.dwh || [], m.ext || []).forEach(function (r) {
+      if (r && r.table && r.column) {
+        var k = 'column:' + r.table + '|' + r.column;
+        if (s.keys.indexOf(k) === -1) { s.keys.push(k); }
+      }
+    });
+  }
+
+  function add(text) {
+    var s = st();
+    var all = objects();
+    var t = String(text || '').trim();
+    if (!t) { return true; }
+    var hit = all.filter(function (o) { return o.label.toLowerCase() === t.toLowerCase(); });
+    if (!hit.length) { hit = model.matchObjects(t, all); }
+    hit.forEach(function (o) { if (s.keys.indexOf(o.key) === -1) { s.keys.push(o.key); } });
+    return hit.length > 0;
+  }
+
+  function startLabel(list) {
+    if (!list.length) { return ''; }
+    return list.length === 1 ? list[0].label : list[0].label + ' and ' + (list.length - 1) + ' more';
+  }
+
+  function viaText(r) {
+    var seen = {};
+    return r.via.map(function (v) {
+      var t = v.object + ' ' + v.how;
+      if (seen[t]) { return ''; }
+      seen[t] = true;
+      return '<li data-test="via">' + esc(v.object) + ' <span class="dmh-tag">' + esc(v.how) + '</span></li>';
+    }).join('');
+  }
+
+  function baView(res) {
+    var rows = res.rows.map(function (r) {
+      return '<tr data-map="' + esc(r.m.id) + '" data-test="impact-row"><td><a class="dmh-link" href="' + ui.href('mapping', r.m.id) + '">' + esc(r.m.field) + '</a>' +
+        '<div class="dmh-muted dmh-mono">' + esc(r.m.id) + '</div></td><td>' + esc(r.domain) + '</td><td><span class="dmh-badge">' + esc(r.status) + '</span></td>' +
+        '<td><ul class="dmh-plain">' + viaText(r) + '</ul></td><td data-test="layers">' + esc(r.layers.join(' → ')) + '</td></tr>';
+    }).join('');
+    var owners = res.owners.map(function (o) { return '<li data-test="owner">' + esc(o.owner) + ' <span class="dmh-muted">(' + esc(o.domain) + ')</span></li>'; }).join('');
+    return '<table class="dmh-table" data-test="ba-view"><thead><tr><th>Mapping</th><th>Domain</th><th>Status</th><th>Reached through</th><th>Layers reached</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<h3>Domain owners to inform</h3><ul class="dmh-plain" data-test="owners">' + (owners || '<li class="dmh-muted">None</li>') + '</ul>';
+  }
+
+  function devView(res) {
+    var top = '<p class="' + (res.mismatchCount ? 'dmh-note dmh-note-bad' : 'dmh-note') + '" data-test="mismatch-count">' +
+      (res.mismatchCount ? res.mismatchCount + ' data type mismatch' + (res.mismatchCount > 1 ? 'es' : '') + ' on the affected paths' : 'No data type mismatches on the affected paths') + '</p>';
+    var maps = res.rows.map(function (r) {
+      var lines = r.dev.map(function (d) {
+        return '<tr class="' + (d.mismatch ? 'dmh-mismatch' : '') + (d.changing ? ' dmh-changing' : '') + '" data-test="dev-row"' + (d.changing ? ' data-changing' : '') + (d.mismatch ? ' data-mismatch' : '') + '>' +
+          '<td>' + esc({ APP_DB: 'Application DB', DWH: 'DWH DB', EXTRACT: 'Extraction' }[d.layer] || d.layer) + '</td>' +
+          '<td class="dmh-mono">' + esc(d.name) + (d.changing ? ' <span class="dmh-tag">changing</span>' : '') + '</td>' +
+          '<td class="dmh-mono">' + esc(d.type) + '</td><td>' + esc(d.usedAs) + '</td><td>' + (d.mismatch ? '⚠ ' + esc(d.mismatch) : '') + '</td></tr>';
+      }).join('');
+      return '<h3><a class="dmh-link" href="' + ui.href('mapping', r.m.id) + '">' + esc(r.m.field) + '</a> <span class="dmh-muted dmh-mono">' + esc(r.m.id) + '</span></h3>' +
+        '<table class="dmh-table" data-map="' + esc(r.m.id) + '"><thead><tr><th>Layer</th><th>Column</th><th>Data type</th><th>Used as / rule</th><th></th></tr></thead><tbody>' + lines + '</tbody></table>';
+    }).join('');
+    var list = res.jobs.map(function (j) { return '<li data-test="retest-job">Re-run job <b>' + esc(j.name) + '</b>' + (j.when ? ' <span class="dmh-muted">(' + esc(j.when) + ')</span>' : '') + '</li>'; })
+      .concat(res.retest.map(function (r) { return '<li data-test="retest-object">Check ' + esc(r.kind.toLowerCase()) + ' <span class="dmh-mono">' + esc(r.name) + '</span></li>'; })).join('');
+    return top + maps + '<h3>Jobs and objects to change or retest</h3><ul class="dmh-plain" data-test="retest">' + (list || '<li class="dmh-muted">Nothing to retest</li>') + '</ul>' +
+      '<button type="button" class="dmh-btn" data-act="export" data-test="export">Export as test checklist</button>';
+  }
+
+  function opsView(res, label) {
+    if (!res.portal.length) {
+      return '<p class="dmh-note" data-test="no-portal">No portal screen is affected: portal users are not affected.</p>';
+    }
+    var scr = res.portal.map(function (p) {
+      return '<li data-test="portal-screen" data-screen="' + esc(p.screen) + '"><b>' + esc(p.screenName) + '</b> <span class="dmh-muted dmh-mono">' + esc(p.screen) + '</span> · ' +
+        p.fields.length + ' affected value' + (p.fields.length > 1 ? 's' : '') + ': ' + esc(p.fields.join(', ')) + '</li>';
+    }).join('');
+    var when = res.jobs.map(function (j) { return '<li>' + esc(j.name) + (j.when ? ': runs ' + esc(j.when) : '') + '</li>'; }).join('');
+    return '<h3>Affected portal screens</h3><ul class="dmh-plain" data-test="portal">' + scr + '</ul>' +
+      (when ? '<h3>When a fix shows on the portal</h3><p class="dmh-muted">After the next run of:</p><ul class="dmh-plain" data-test="when">' + when + '</ul>' : '') +
+      '<h3>Draft message to portal users</h3><textarea class="dmh-wide" rows="8" data-test="message" readonly>' + esc(model.portalMessage(res, label)) + '</textarea>' +
+      '<div class="dmh-form-actions"><button type="button" class="dmh-btn" data-act="copy-message" data-test="copy-message">Copy message</button></div>';
+  }
+
+  function download(name, text) {
+    var blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 0);
+  }
+
+  screens.impact = {
+    render: function (main, route) {
+      var s = st();
+      if (route.id && s.from !== route.id) { fromMapping(route.id); }
+      var all = objects();
+      var idx = byKey(all);
+      s.keys = s.keys.filter(function (k) { return idx[k]; });
+      var chosen = s.keys.map(function (k) { return idx[k]; });
+      var label = startLabel(chosen);
+      var res = chosen.length ? model.impact(mappings(), master(), config(), { objects: chosen, change: s.change, newType: s.newType }) : null;
+      var change = model.changeType(s.change);
+
+      var chips = chosen.map(function (o) {
+        return '<span class="dmh-chip" data-test="start-chip" data-key="' + esc(o.key) + '">' + esc(o.label) +
+          ' <button type="button" class="dmh-chip-x" data-act="remove" data-key="' + esc(o.key) + '" aria-label="Remove ' + esc(o.label) + '">×</button></span>';
+      }).join('');
+      var opts = all.map(function (o) { return '<option value="' + esc(o.label) + '">' + esc(o.kind) + '</option>'; }).join('');
+      var types = model.CHANGE_TYPES.map(function (c) { return '<option value="' + c.id + '"' + (c.id === s.change ? ' selected' : '') + '>' + esc(c.label) + '</option>'; }).join('');
+      var unmatched = s.unmatched.length
+        ? '<p class="dmh-note dmh-note-bad" data-test="unmatched">Not found in the registers, fix and paste again: ' + s.unmatched.map(function (u) { return '<code>' + esc(u) + '</code>'; }).join(', ') + '</p>' : '';
+
+      var head = '<div class="dmh-page-head"><h1>Impact analysis</h1><p>What depends on a table, column, screen, field or job. Only recorded mappings are checked, in their approved version.</p></div>';
+      var form = '<div class="dmh-card dmh-impact-form" data-test="impact-form">' +
+        '<div class="dmh-impact-grid"><div><label class="dmh-label" for="dmh-imp-pick">Start from</label>' +
+        '<div class="dmh-inline"><input id="dmh-imp-pick" list="dmh-imp-list" data-test="pick" placeholder="Table, column, screen, field or job" autocomplete="off">' +
+        '<button type="button" class="dmh-btn" data-act="add" data-test="add">Add</button></div><datalist id="dmh-imp-list">' + opts + '</datalist>' +
+        '<div class="dmh-chips" data-test="start">' + (chips || '<span class="dmh-muted">Nothing chosen yet</span>') + '</div>' +
+        '<details' + (s.unmatched.length ? ' open' : '') + '><summary>Paste several (one TABLE.COLUMN, screen ID or job per line)</summary>' +
+        '<textarea rows="4" class="dmh-wide" data-test="paste"></textarea><button type="button" class="dmh-btn" data-act="paste" data-test="paste-add">Add these</button></details>' + unmatched + '</div>' +
+        '<div><label class="dmh-label" for="dmh-imp-type">Type of change</label><select id="dmh-imp-type" data-test="change">' + types + '</select>' +
+        (s.change === 'type' ? '<label class="dmh-label" for="dmh-imp-new">New data type <span class="dmh-muted">(optional)</span></label>' +
+          '<input id="dmh-imp-new" data-test="new-type" placeholder="e.g. DECIMAL(20,4)" value="' + esc(s.newType) + '">' +
+          (s.newType && !model.parseType(s.newType) ? '<span class="dmh-err">Not a data type the hub knows</span>' : '') : '') +
+        (chosen.length ? '<p><button type="button" class="dmh-link" data-act="clear" data-test="clear">Clear and start again</button></p>' : '') + '</div></div></div>';
+
+      var body = '';
+      if (res && res.nothing) {
+        body = '<div class="dmh-card" data-test="results"><p class="dmh-note" data-test="nothing"><b>Nothing recorded depends on ' + esc(label) + '.</b> ' +
+          'Only recorded mappings are checked: something not yet recorded in the hub may still use it.</p></div>';
+      } else if (res) {
+        var tabs = VIEWS.map(function (v) {
+          return '<button type="button" class="dmh-tab' + (v.id === s.view ? ' dmh-tab-on' : '') + '" data-view="' + v.id + '" data-test="view-' + v.id + '">' + esc(v.label) + '</button>';
+        }).join('');
+        var view = s.view === 'dev' ? devView(res) : s.view === 'ops' ? opsView(res, label) : baView(res);
+        body = '<div class="dmh-card" data-test="results"><div class="dmh-eyebrow" data-test="direction">' + esc(res.direction) + '</div>' +
+          '<h2 data-test="headline">' + res.rows.length + ' mapping' + (res.rows.length > 1 ? 's' : '') + ' affected by ' + esc(change.verb) + ' ' + esc(label) + '</h2>' +
+          '<p class="dmh-muted" data-test="effect">' + esc(change.effect.charAt(0).toUpperCase() + change.effect.slice(1)) + '.' +
+          (res.portal.length ? ' ' + res.portal.length + ' portal screen' + (res.portal.length > 1 ? 's' : '') + ' affected.' : ' No portal screen affected.') + '</p>' +
+          '<div class="dmh-tabs dmh-impact-views" data-test="views">' + tabs + '</div><div data-test="view" data-view="' + esc(s.view) + '">' + view + '</div></div>';
+      } else {
+        body = '<div class="dmh-placeholder" data-test="impact-empty"><p>Choose what is changing to see what depends on it.</p></div>';
+      }
+      main.innerHTML = head + form + body;
+
+      var pick = main.querySelector('[data-test=pick]');
+      function addPicked() {
+        if (add(pick.value)) { pick.value = ''; DMH.app.render(); }
+        else { ui.toast('Not found in the registers: ' + pick.value, true); }
+      }
+      pick.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); addPicked(); } });
+      pick.addEventListener('change', function () {
+        if (all.some(function (o) { return o.label === pick.value; })) { addPicked(); }
+      });
+      main.querySelector('[data-test=change]').onchange = function (e) { s.change = e.target.value; DMH.app.render(); };
+      var nt = main.querySelector('[data-test=new-type]');
+      if (nt) { nt.onchange = function () { s.newType = nt.value.trim(); DMH.app.render(); }; }
+      main.onclick = function (e) {
+        var v = e.target.closest('[data-view]');
+        if (v && v.tagName === 'BUTTON') { s.view = v.getAttribute('data-view'); DMH.app.render(); return; }
+        var b = e.target.closest('[data-act]');
+        if (!b) { return; }
+        var act = b.getAttribute('data-act');
+        if (act === 'add') { addPicked(); }
+        if (act === 'remove') { s.keys = s.keys.filter(function (k) { return k !== b.getAttribute('data-key'); }); DMH.app.render(); }
+        if (act === 'clear') { s.keys = []; s.unmatched = []; s.newType = ''; DMH.app.render(); }
+        if (act === 'paste') {
+          s.unmatched = main.querySelector('[data-test=paste]').value.split(/\r?\n/).map(function (l) { return l.trim(); })
+            .filter(function (l) { return l && !add(l); });
+          DMH.app.render();
+        }
+        if (act === 'export') { download('impact-checklist.csv', model.checklistCsv(res)); ui.toast('Test checklist downloaded'); }
+        if (act === 'copy-message') {
+          var text = main.querySelector('[data-test=message]').value;
+          state.copiedMessage = text;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(function () { ui.toast('Message copied'); }, function () { ui.toast('Select the text and copy it', true); });
+          } else { ui.toast('Select the text and copy it', true); }
+        }
       };
     }
   };
