@@ -19,6 +19,7 @@
   X.MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   X.MAX_UNZIPPED = 50 * 1024 * 1024;   // refuse a file that would unpack to more than this
   X.MAX_DATA_ROWS = 5001;              // drop-downs reach this far down the sheet
+  X.MAX_SHEET_ROW = 1048576;
   var TOO_BIG = 'The file is too big to open';
 
   /* ------------------------------------------------------------------ */
@@ -250,6 +251,8 @@
     var next = 1;
     while ((rm = rowRe.exec(xml))) {
       var rNum = Number(attr(rm[1], 'r')) || next;
+      // Excel sheets end at row 1,048,576; a bigger number is a damaged or crafted file
+      if (!(rNum >= 1 && rNum <= X.MAX_SHEET_ROW && rNum % 1 === 0)) { throw new Error('This sheet has a row number Excel does not allow (' + attr(rm[1], 'r') + ')'); }
       next = rNum + 1;
       var cells = [];
       var cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g, cm, col = 0;
@@ -303,7 +306,11 @@
       return e ? entryBytes(e, inflate, budget).then(fromUtf8) : Promise.resolve('');
     }
     if (!entries['xl/workbook.xml']) { return Promise.reject(new Error('This file has no Excel workbook in it')); }
-    return Promise.all([text('xl/workbook.xml'), text('xl/_rels/workbook.xml.rels'), text('xl/sharedStrings.xml')]).then(function (parts) {
+    // one part at a time, so the size budget is charged before the next part starts
+    var parts = [];
+    return ['xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/sharedStrings.xml'].reduce(function (p, name) {
+      return p.then(function () { return text(name); }).then(function (t) { parts.push(t); });
+    }, Promise.resolve()).then(function () {
       var rels = {};
       parts[1].replace(/<Relationship\b([^>]*)\/?>/g, function (m, a) { rels[attr(a, 'Id')] = attr(a, 'Target'); return ''; });
       var shared = sharedStrings(parts[2]);

@@ -610,6 +610,25 @@ testAsync('FR-28 A part that unpacks to more than it says (zip bomb) is refused'
     function (e) { eq([e.message, asked], ['The file is too big to open', X.MAX_UNZIPPED]); });
 });
 
+test('FR-28 A row number past Excel\'s last row is refused, not scanned', function () {
+  var threw = null;
+  try { X.sheetCells('<sheetData><row r="4294967295"><c r="A4294967295"><v>1</v></c></row></sheetData>', []); } catch (e) { threw = e.message; }
+  ok(/row number Excel does not allow/.test(threw), threw);
+});
+
+testAsync('FR-28 Parts are unpacked one at a time, each against what is left of the size budget', function () {
+  var parts = ['xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/sharedStrings.xml'];
+  var bytes = deflatedZip(parts.map(function (n) { return { name: n, data: zlib.deflateRawSync(Buffer.from('<x/>')) }; }));
+  var running = 0, most = 0, limits = [];
+  return X.read(bytes, function (d, limit) {
+    running++; most = Math.max(most, running); limits.push(limit);
+    return new Promise(function (res) { setTimeout(function () { running--; res(new Uint8Array(20 * 1024 * 1024)); }, 5); });
+  }).then(function () { throw new Error('should fail'); }, function (e) {
+    eq([most, e.message], [1, 'The file is too big to open']);
+    eq(limits, [X.MAX_UNZIPPED, X.MAX_UNZIPPED - 20 * 1024 * 1024, X.MAX_UNZIPPED - 40 * 1024 * 1024]);
+  });
+});
+
 testAsync('FR-28 A browser without raw DEFLATE gets a message, not an uncaught error', function () {
   var bytes = deflatedZip([{ name: 'xl/workbook.xml', data: zlib.deflateRawSync(Buffer.from('<workbook/>')) }]);
   return X.read(bytes, function () { throw new Error(X.NO_INFLATE); }).then(function () { throw new Error('should fail'); },
