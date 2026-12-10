@@ -337,5 +337,31 @@ def _(app):
     app.page.wait_for_function("document.querySelector('[data-test=file-error]') && /not an .xlsx/.test(document.querySelector('[data-test=file-error]').textContent)")
 
 
+@test("FR-28 A zip bomb (a part that unpacks far past the size it claims) is stopped with a message")
+def _(app):
+    data = bytearray(xlsx_bytes([("Mappings", [["Business field", "Domain"]])]))
+    with zipfile.ZipFile(io.BytesIO(bytes(data))) as z:
+        names = z.namelist()
+    # rebuild with a 60 MB sheet, then make the ZIP claim it is 1 KB
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(bytes(data))) as src, zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for n in names:
+            text = src.read(n)
+            if n == "xl/worksheets/sheet1.xml":
+                text = text.replace(b"</sheetData>", b"</sheetData>" + b" " * (60 * 1024 * 1024))
+            z.writestr(n, text)
+    bomb = bytearray(buf.getvalue())
+    at = 0
+    while True:
+        at = bomb.find(b"PK\x01\x02", at)
+        if at < 0:
+            break
+        bomb[at + 24:at + 28] = (1024).to_bytes(4, "little")
+        at += 4
+    upload(app, bytes(bomb), name="bomb.xlsx")
+    app.page.wait_for_function("document.querySelector('[data-test=file-error]') && /too big/.test(document.querySelector('[data-test=file-error]').textContent)",
+                               timeout=20000)
+
+
 if __name__ == "__main__":
     run(sys.argv[1] if len(sys.argv) > 1 else None)

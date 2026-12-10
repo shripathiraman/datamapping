@@ -1936,6 +1936,7 @@
   X.MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   X.MAX_UNZIPPED = 50 * 1024 * 1024;   // refuse a file that would unpack to more than this
   X.MAX_DATA_ROWS = 5001;              // drop-downs reach this far down the sheet
+  var TOO_BIG = 'The file is too big to open';
 
   /* ------------------------------------------------------------------ */
   /* Bytes and text                                                      */
@@ -2034,7 +2035,7 @@
 
   /** Inflate raw DEFLATE in the browser. Resolves to a Uint8Array. */
   X.NO_INFLATE = 'This browser cannot open .xlsx files. Use a current Chrome, Edge, Firefox or Safari, or save the file as CSV UTF-8 and upload that.';
-  X.browserInflate = function (data) {
+  X.browserInflate = function (data, limit) {
     var stream;
     try {
       // 'deflate-raw' needs Chrome or Edge 103+, Firefox 113+, Safari 16.4+; older ones throw here
@@ -2042,15 +2043,33 @@
     } catch (e) {
       return Promise.reject(new Error(X.NO_INFLATE));
     }
-    return new Response(stream).arrayBuffer().then(function (b) { return new Uint8Array(b); },
-      function () { throw new Error('The file is damaged: a part of it could not be unpacked'); });
+    // Read chunk by chunk and stop at the cap: the sizes a ZIP advertises can lie (a "zip bomb").
+    var reader = stream.getReader(), chunks = [], total = 0, cap = limit || X.MAX_UNZIPPED;
+    function pump() {
+      return reader.read().then(function (r) {
+        if (r.done) {
+          var out = new Uint8Array(total), at = 0;
+          chunks.forEach(function (c) { out.set(c, at); at += c.length; });
+          return out;
+        }
+        total += r.value.length;
+        if (total > cap) { reader.cancel(); throw new Error(TOO_BIG); }
+        chunks.push(r.value);
+        return pump();
+      });
+    }
+    return pump().catch(function (e) {
+      throw new Error(e.message === TOO_BIG ? TOO_BIG : 'The file is damaged: a part of it could not be unpacked');
+    });
   };
 
-  function entryBytes(entry, inflate) {
-    if (entry.method === 0) { return Promise.resolve(entry.data); }
-    if (entry.method !== 8) { return Promise.reject(new Error('unsupported compression')); }
-    return Promise.resolve().then(function () { return inflate(entry.data); }).then(function (b) {
-      if (b.length > X.MAX_UNZIPPED) { throw new Error('too big'); }
+  /** The bytes of one ZIP entry. budget: { left } bytes still allowed for the whole file. */
+  function entryBytes(entry, inflate, budget) {
+    if (entry.method !== 0 && entry.method !== 8) { return Promise.reject(new Error('This .xlsx uses a compression the hub cannot read. Save it again in Excel.')); }
+    var limit = budget.left;
+    return Promise.resolve().then(function () { return entry.method === 0 ? entry.data : inflate(entry.data, limit); }).then(function (b) {
+      budget.left -= b.length;
+      if (b.length > limit || budget.left < 0) { throw new Error(TOO_BIG); }
       return b;
     });
   }
@@ -2195,9 +2214,10 @@
       return Promise.reject(new Error(e.message === 'too big' ? 'The file is too big to open' :
         'This is not an .xlsx file. Save it in Excel as Excel Workbook (.xlsx) or CSV UTF-8 and try again.'));
     }
+    var budget = { left: X.MAX_UNZIPPED };
     function text(name) {
       var e = entries[name];
-      return e ? entryBytes(e, inflate).then(fromUtf8) : Promise.resolve('');
+      return e ? entryBytes(e, inflate, budget).then(fromUtf8) : Promise.resolve('');
     }
     if (!entries['xl/workbook.xml']) { return Promise.reject(new Error('This file has no Excel workbook in it')); }
     return Promise.all([text('xl/workbook.xml'), text('xl/_rels/workbook.xml.rels'), text('xl/sharedStrings.xml')]).then(function (parts) {
@@ -2210,9 +2230,13 @@
         if (target) { sheets.push({ name: attr(a, 'name') || '', path: partPath(target), hidden: !!attr(a, 'state') && attr(a, 'state') !== 'visible' }); }
         return '';
       });
-      return Promise.all(sheets.map(function (s) { return text(s.path); })).then(function (xmls) {
-        return sheets.map(function (s, i) { return { name: s.name, hidden: s.hidden, cells: X.sheetCells(xmls[i], shared) }; });
-      });
+      // one sheet at a time, so the size budget holds across sheets
+      var out = [];
+      return sheets.reduce(function (p, s) {
+        return p.then(function () { return text(s.path); }).then(function (xml) {
+          out.push({ name: s.name, hidden: s.hidden, cells: X.sheetCells(xml, shared) });
+        });
+      }, Promise.resolve()).then(function () { return out; });
     });
   };
 
