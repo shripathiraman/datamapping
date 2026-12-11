@@ -98,7 +98,7 @@
       }
       if (!state.mapSel || state.mapSel.id !== m.id) { state.mapSel = { id: m.id, key: null }; }
       var lin = model.lineage(m, master(), config());
-      var status = model.status(m, master());
+      var status = model.status(m, master(), config());
       var dom = model.get(config(), 'domains', m.domain);
       var editable = model.canEdit(m);
       var p = model.proposed(m);
@@ -122,6 +122,20 @@
         bar = '<div class="dmh-note" data-test="status-bar">Waiting for review by ' + esc((m.reviewers || []).join(', ') || 'a reviewer') +
           (m.submittedAt ? ' since ' + esc(ui.when(m.submittedAt)) : '') + '.' + decide + '</div>';
       }
+      var re = status === 'Needs re-check' ? model.recheck(m, master(), config()) : [];
+      var verifyFor = re.length ? (model.settings(config()).currentRelease || re[re.length - 1].release.name) : '';
+      if (re.length) {
+        var changed = re.map(function (x) {
+          return '<li data-test="recheck-release"><b>' + esc(x.release.name) + '</b> (live ' + esc(ui.when(x.release.liveAt)) + ') changed ' +
+            x.objects.map(function (k) { return '<span class="dmh-mono">' + esc(model.objectLabel(master(), config(), k)) + '</span>'; }).join(', ') + '</li>';
+        }).join('');
+        bar = '<div class="dmh-note dmh-note-warn" data-test="recheck-banner"><b>Needs re-check.</b> Last verified for ' +
+          esc(m.verifiedRelease || 'no release recorded') + '. Since then:<ul class="dmh-plain">' + changed + '</ul>' +
+          'If the mapping is still right, mark it verified. If not, change it: the change goes through review as usual. ' +
+          '<button type="button" class="dmh-btn dmh-primary" data-act="verify" data-write data-test="mark-verified">Mark verified for ' + esc(verifyFor) + '</button>' +
+          (editable ? ' <a class="dmh-btn" href="' + ui.href('edit', m.id) + '" data-write data-test="recheck-edit">' + (m.pending ? 'Continue the change' : 'Change mapping') + '</a>' : '') +
+          '</div>' + bar;
+      }
       var cols = COLUMNS.map(function (c) {
         var list = lin[c.key];
         var empty = c.key === 'ext' && m.notExtracted ? 'Not extracted yet (gap)' : 'Nothing recorded';
@@ -130,7 +144,7 @@
       }).join('<div class="dmh-lflow" aria-hidden="true">→</div>');
       main.innerHTML = '<div class="dmh-card dmh-maphead" data-test="mapping-head"><div>' +
         '<div class="dmh-eyebrow">' + esc(dom ? dom.name : 'No domain') + ' · <span class="dmh-mono">' + esc(m.id) + '</span></div>' +
-        '<h1>' + esc(m.field) + ' <span class="dmh-badge' + (status === 'Complete' ? ' dmh-badge-ok' : status === 'Gap' ? ' dmh-badge-warn' : '') + '" data-test="status">' + esc(status) + '</span>' +
+        '<h1>' + esc(m.field) + ' <span class="dmh-badge' + (status === 'Complete' ? ' dmh-badge-ok' : status === 'Gap' || status === 'Needs re-check' ? ' dmh-badge-warn' : '') + '" data-test="status">' + esc(status) + '</span>' +
         (lin.derived ? ' <span class="dmh-badge" data-test="derived">Derived field</span>' : '') + '</h1>' +
         (m.description ? '<p>' + esc(m.description) + '</p>' : '') +
         (m.cr ? '<p class="dmh-muted">' + esc(m.cr) + (m.targetRelease ? ' · target ' + esc(m.targetRelease) : '') + '</p>' : '') + '</div>' +
@@ -143,7 +157,9 @@
         '<div class="dmh-card" data-test="ownership"><h2>Ownership</h2><table class="dmh-kv">' +
         '<tr><th>Business owner</th><td data-test="owner">' + esc(m.owner || (dom ? dom.owner + ' (domain owner)' : '—')) + '</td></tr>' +
         '<tr><th>Approved by</th><td data-test="approver">' + esc(m.approvedBy || (m.workflow === 'approved' ? 'Not recorded' : 'Not approved yet')) + '</td></tr>' +
-        '<tr><th>Last verified release</th><td data-test="verified">' + esc(m.verifiedRelease || 'Not verified yet') + '</td></tr>' +
+        '<tr><th>Last verified release</th><td data-test="verified">' + esc(m.verifiedRelease || 'Not verified yet') +
+          (m.verifiedBy ? ' <span class="dmh-muted">(' + esc(m.verifiedBy) + ', ' + esc(ui.when(m.verifiedAt)) + ')</span>' : '') + '</td></tr>' +
+        '<tr><th>Version</th><td data-test="version">' + esc(String(m.version || (model.isLive(m) ? 1 : 0) || '—')) + '</td></tr>' +
         '<tr><th>Last saved</th><td>' + esc((m.updatedBy || '') + (m.updatedAt ? ', ' + ui.when(m.updatedAt) : '')) + '</td></tr></table></div></div>';
 
       main.querySelectorAll('img[data-shot]').forEach(function (img) {
@@ -154,6 +170,12 @@
         var it = e.target.closest('[data-item]');
         if (it) { state.mapSel.key = it.getAttribute('data-item'); DMH.app.render(); return; }
         if (e.target.closest('[data-act=copy]')) { copyLink(); }
+        var v = e.target.closest('[data-act=verify]');
+        if (v && !v.disabled) {
+          v.disabled = true;
+          var rec = model.markVerified(m, verifyFor, state.user, new Date().toISOString());
+          ui.save('mappings', [ui.put('mappings', rec, m)], 'Verified for ' + verifyFor + ' by you. Version ' + rec.version + ' saved.');
+        }
         if (e.target.closest('[data-act=submit-step]')) {
           // Submitting goes through the wizard's last step, where the checks and the reviewer are shown (US-16 AC-4).
           state.wiz = null;

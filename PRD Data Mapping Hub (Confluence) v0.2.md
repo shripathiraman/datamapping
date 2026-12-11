@@ -226,6 +226,7 @@ The [Data model](https://claude.ai/artifact/NayNNDGvv87BfRPewcUgme#artboard-Data
 | Complete | Approved, every layer filled, and verified for the current release or not touched by any later release |
 
 - FR-35: **Releases & CRs** (screen 11, not on canvas yet). An admin or change manager registers releases (name, go-live date, status Planned / Live) and, under each, CRs (CR key, title, link to Jira). Each CR lists the mappings created or changed for it, its saved impact analyses and their review status. **Go live** marks a release Live, makes it the current release, and flags as Needs re-check every Complete mapping that touches an object listed in that release's CRs or saved analyses. It shows the count before confirming, in a dialog inside the page.
+- FR-35a: How Go live and re-check work (11 Dec 2026). Releases and CRs are kept in `dmh-config.json` (collections `releases` and `crs`), so Go live is one save: the release turns Live and becomes the current release together. Hub admins and the **change managers** named in Admin settings manage them. A CR's objects are the ones listed on it (one per line, matched like the impact analysis paste) plus the columns and screen fields of the mappings made for it. Go live freezes on the release its CR keys and that object list, and writes nothing to the mappings: Needs re-check is worked out (FR-34) as "approved and complete, and a release that went live after the mapping was last approved or marked verified touches one of its frozen objects". Mappings made for one of the release's own CRs are not flagged by it. Approving a mapping records the current release as its last verified release. Saved analyses on a CR come with US-21.
 - FR-36: (P2) When the Confluence page is linked to Jira through the application link, typing a CR key looks it up and fills its title; if the link is missing or the key is not found, the CR is saved as typed with a note. The hub never writes to Jira.
 - FR-37: **My work** (screen 10, not on canvas yet) has four tabs: Drafts (Continue editing, Delete), Returned to me (reviewer's comment shown first, Fix & resubmit), Waiting for review (with whom and since when, Withdraw), Recently approved (last 30 days). The top-bar count is drafts plus returned items.
 
@@ -297,7 +298,7 @@ The hub **ships as three files**, as the Sprint Capacity Planner does: `dmh-macr
 | `dmh-config.json` | Admin settings: domains, owners, reviewers, admins, jobs, sync interval, aliases, current release |
 | `dmh-master.json` | `tables[]` (with columns), `screens[]`, `screenFields[]` |
 | `dmh-mappings.json` | `mappings[]` with every version |
-| `dmh-work.json` | `reviews[]`, `imports[]`, `analyses[]`, `releases[]` with CRs |
+| `dmh-work.json` | `reviews[]`, `imports[]`, `analyses[]` (releases and CRs went to `dmh-config.json`, FR-35a) |
 | `dmh-scr-*.png/jpg` | Screenshots |
 
 **Source files** (not shipped; joined into `dmh-hub.js`, in this order)
@@ -484,4 +485,5 @@ Durations are estimates for one developer plus a BA; they become dates at kick-o
 | 0.5 | 2026-12-10 | Shripathi Raman R | FR-31a: import batches live in the file they change; CSV import first, .xlsx templates and upload next |
 | 0.6 | 2026-12-10 | Shripathi Raman R | FR-29a: .xlsx templates and upload, read and written by the hub's own code (no library); only .xlsx and .csv, not .xls |
 | 0.7 | 2026-12-11 | Shripathi Raman R | FR-32a: a column can be marked Technical in the table register; Browse fields built, its Excel export comes with US-06 |
+| 0.8 | 2026-12-11 | Shripathi Raman R | FR-35a: releases and CRs in the config file; Go live freezes the CRs' objects and flags by calculation, not by writing to mappings; change managers named in Admin settings |
 | 0.1 | 2026-12-08 | Shripathi Raman R | Initial draft from the design canvas and the design discussion of 23 Nov to 1 Dec 2026; adds My work and Releases & CRs (agreed in principle 1 Dec), Admin settings, record-level merge on save |

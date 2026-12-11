@@ -136,9 +136,16 @@
         dom ? 'Leave empty to use the domain owner, ' + dom.owner : '') +
       ui.row('Tags', 'tags', '<input name="tags" value="' + esc((m.tags || []).join(', ')) + '" autocomplete="off">', 'Separated by commas') +
       '<div class="dmh-cols">' +
-      ui.row('Linked CR', 'cr', '<input name="cr" value="' + esc(m.cr) + '" placeholder="e.g. CR-2481" autocomplete="off">',
-        'When the mapping is created or changed for a CR. Leave empty when documenting an existing field.') +
-      ui.row('Target release', 'targetRelease', '<input name="targetRelease" value="' + esc(m.targetRelease) + '" placeholder="' + esc(rel || 'e.g. R25.2') + '" autocomplete="off">') +
+      ui.row('Linked CR', 'cr', '<input name="cr" value="' + esc(m.cr) + '" placeholder="e.g. CR-2481" autocomplete="off" list="dmh-cr-list" data-test="cr">' +
+        '<datalist id="dmh-cr-list">' + model.crs(config()).map(function (c) {
+          var r = model.get(config(), 'releases', c.release);
+          return '<option value="' + esc(c.key) + '">' + esc((c.title || '') + (r ? ' · ' + r.name : '')) + '</option>';
+        }).join('') + '</datalist>',
+        'When the mapping is created or changed for a CR. Pick one from Releases & CRs, or type it. Leave empty when documenting an existing field.') +
+      ui.row('Target release', 'targetRelease', '<input name="targetRelease" value="' + esc(m.targetRelease) + '" placeholder="' + esc(rel || 'e.g. R25.2') + '" autocomplete="off" list="dmh-rel-list" data-test="target-release">' +
+        '<datalist id="dmh-rel-list">' + model.releases(config()).filter(function (r) { return r.status !== 'Live'; }).map(function (r) {
+          return '<option value="' + esc(r.name) + '">' + esc('go-live ' + r.goLive) + '</option>';
+        }).join('') + '</datalist>') +
       '</div>' +
       '<label class="dmh-check" data-test="requested-only"><input type="checkbox" name="requestedOnly"' + (m.requestedOnly ? ' checked' : '') + ' data-rerender> ' +
       '<span><b>Requested only</b> — the field is needed but its sources are not known yet. Steps 2 and 3 become optional and it saves with status Requested.</span></label>';
@@ -347,7 +354,7 @@
   /* ------------------------------------------------------------------ */
 
   function readOnlyView(rec) {
-    var st = model.status(rec, master());
+    var st = model.status(rec, master(), config());
     var p = model.proposed(rec);
     var why = (p.isChange ? 'A change to this mapping is waiting for review' : 'It is waiting for review') +
       ((p.reviewers || []).length ? ' by ' + p.reviewers.join(', ') : '') + '. Withdraw it from My work to change it.';
@@ -367,7 +374,7 @@
     }).join('');
     var body = [step1, step2, step3, step4, step5][w.step - 1](m);
     var title = w.isChange ? 'Change ' + w.id + (w.base && w.base.field ? ' · ' + w.base.field : '') : w.id ? 'Edit ' + w.id + (w.base && w.base.field ? ' · ' + w.base.field : '') : 'New mapping';
-    var st = w.base ? model.status(w.base, master()) : '';
+    var st = w.base ? model.status(w.base, master(), config()) : '';
     var saved = w.dirty ? 'Unsaved changes' : w.savedAt ? 'Draft saved at ' + w.savedAt : w.base ? 'Saved' : '';
     var last = w.step === 5;
     var primary = last
@@ -394,6 +401,19 @@
     var name = el.name;
     if (!name || name === 'newField' || name === 'newKind') { return false; }
     if (name === 'tags') { m.tags = ui.names(el.value); return true; }
+    if (name === 'cr') {
+      // A registered CR brings its release (US-22 AC-1).
+      m.cr = el.value;
+      var c = model.crOf(config(), el.value);
+      var r = c ? model.get(config(), 'releases', c.release) : null;
+      if (r) {
+        m.cr = c.key;
+        m.targetRelease = r.name;
+        var tr = el.form && el.form.querySelector('[name=targetRelease]');
+        if (tr) { tr.value = r.name; }
+      }
+      return true;
+    }
     if (name === 'reviewer') {
       m.reviewers = el.value === '__gov__' ? model.settings(config()).governance.slice() : el.value ? [el.value] : [];
       return true;

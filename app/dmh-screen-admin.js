@@ -43,6 +43,7 @@
     var n = model.clone(stored) || { id: 'main' };
     n.admins = ui.names(form.admins.value);
     n.governance = ui.names(form.governance.value);
+    n.changeManagers = ui.names(form.changeManagers.value);
     var mins = Number(form.syncMinutes.value);
     var e = {};
     if (!(mins >= 1 && mins <= 1440 && Math.round(mins) === mins)) { e.syncMinutes = 'Whole minutes, 1 to 1440'; }
@@ -219,6 +220,8 @@
         ui.row('Hub admins', 'admins', '<textarea name="admins" rows="3">' + esc(s.admins.join('\n')) + '</textarea>', 'Confluence display names, one per line. They see this screen and change tables.') +
         ui.row('Data governance team', 'governance', '<textarea name="governance" rows="3">' + esc(s.governance.join('\n')) + '</textarea>',
           'Reviews when a domain has no other reviewer than the submitter.') + '</div>' +
+        ui.row('Change managers', 'changeManagers', '<textarea name="changeManagers" rows="2">' + esc(s.changeManagers.join('\n')) + '</textarea>',
+          'With the hub admins, they register releases and CRs and click Go live.') +
         '<div class="dmh-cols">' +
         ui.row('DWH sync interval (minutes)', 'syncMinutes', '<input name="syncMinutes" type="number" min="1" max="1440" value="' + esc(s.syncMinutes) + '" class="dmh-narrow">',
           'Application DB to DWH. Used by "When will it show?".') +

@@ -92,7 +92,7 @@
     var now = new Date().toISOString();
     var fileKey = imp.kind(b.kind).target;
     if (act === 'approve') {
-      var ch = imp.approveChanges(b, { mappings: mappings(), master: master() }, state.user, now);
+      var ch = imp.approveChanges(b, { mappings: mappings(), master: master(), config: config() }, state.user, now);
       return ui.save(fileKey, ch.map(function (c) { return ui.put(c.coll, c.record, c.original); }), b.id + ' approved and published · ' + (ch.length - 1) + ' records');
     }
     if (act === 'return') {
@@ -149,8 +149,8 @@
   function decide(m, act) {
     var now = new Date().toISOString();
     if (act === 'approve') {
-      var rec = model.approve(m, state.user, now);
-      var st = model.status(rec, master());
+      var rec = model.approve(m, state.user, now, model.settings(config()).currentRelease);
+      var st = model.status(rec, master(), config());
       return ui.save('mappings', [ui.put('mappings', rec, m)], m.id + ' approved and published · ' + (st === 'Complete' ? 'Complete' : 'Has gaps'));
     }
     if (act === 'return') {

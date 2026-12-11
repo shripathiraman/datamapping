@@ -18,6 +18,7 @@
  *   dmh-screen-search.js
  *   dmh-screen-browse.js
  *   dmh-screen-mapping.js
+ *   dmh-screen-releases.js
  *   dmh-screen-review.js
  *   dmh-screen-impact.js
  *   dmh-screen-import.js
@@ -153,6 +154,7 @@
       rev: s.rev || 0,
       admins: Array.isArray(s.admins) ? s.admins : [],
       governance: Array.isArray(s.governance) ? s.governance : [],
+      changeManagers: Array.isArray(s.changeManagers) ? s.changeManagers : [],
       syncMinutes: typeof s.syncMinutes === 'number' && s.syncMinutes > 0 ? s.syncMinutes : 5,
       currentRelease: s.currentRelease || ''
     };
@@ -837,7 +839,7 @@
   };
 
   /** Approve & publish (US-15 AC-3): the change becomes the live version, one version up, with the approver. */
-  model.approve = function (m, user, now) {
+  model.approve = function (m, user, now, release) {
     var w = model.proposed(m);
     var r = clone(m);
     delete r.pending;
@@ -850,6 +852,7 @@
     r.version = (m.version || 0) + 1;
     r.approvedBy = user;
     r.approvedAt = now;
+    if (release) { r.verifiedRelease = release; }
     r.history = (m.history || []).concat([{ version: r.version, approvedBy: user, approvedAt: now, submittedBy: w.submittedBy || '' }]);
     return r;
   };
@@ -911,10 +914,11 @@
   /**
    * Status shown to users (FR-34), worked out from the record. Workflow is
    * requested (saved with "Requested only"), draft, review, returned or
-   * approved. Needs re-check
-   * comes with Releases & CRs (FR-35) in a later increment.
+   * approved. With the config file given, an approved and complete mapping
+   * that a release changed after it was last checked is Needs re-check
+   * (FR-35); without it, re-check is not looked at.
    */
-  model.status = function (m, master) {
+  model.status = function (m, master, configDoc) {
     var wf = m.workflow || 'draft';
     if (wf === 'requested') { return 'Requested'; }
     if (wf === 'review') { return 'In review'; }
@@ -925,7 +929,210 @@
     var hasExt = (m.ext || []).some(filled);
     var complete = model.valueSources(m).some(filled) && filled((m.dwh || [])[0]) && hasExt && !m.notExtracted &&
       ((m.appFields || []).length + (m.portalFields || []).length > 0);
-    return complete && !usesRetired(master, m) ? 'Complete' : 'Gap';
+    if (!complete || usesRetired(master, m)) { return 'Gap'; }
+    if (configDoc && model.recheck(m, master, configDoc).length) { return 'Needs re-check'; }
+    return 'Complete';
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Releases and CRs, go live and re-check (FR-15, FR-35; US-22, US-23)  */
+  /* ------------------------------------------------------------------ */
+
+  /*
+   * Releases and CRs live in the config file (collections "releases" and
+   * "crs"), so Go live is one save: the release turns Live and becomes the
+   * current release together. Go live does not write to any mapping. It
+   * freezes on the release the objects its CRs change and the CR keys; a
+   * mapping is Needs re-check while a live release that went live after the
+   * mapping was last approved or verified touches one of those objects. Mark
+   * verified saves a new version of the mapping with the time, which clears it.
+   */
+
+  /** Releases, by go-live date then name. */
+  model.releases = function (configDoc) {
+    return model.list(configDoc, 'releases').slice().sort(function (a, b) {
+      var x = String(a.goLive || '') + '\u0001' + lower(a.name), y = String(b.goLive || '') + '\u0001' + lower(b.name);
+      return x < y ? -1 : x > y ? 1 : 0;
+    });
+  };
+
+  /** A release by id or name (any case), or null. */
+  model.releaseOf = function (configDoc, idOrName) {
+    var q = lower(idOrName);
+    if (!q) { return null; }
+    return model.list(configDoc, 'releases').filter(function (r) { return lower(r.id) === q || lower(r.name) === q; })[0] || null;
+  };
+
+  /** CRs, of one release when releaseId is given, by key. */
+  model.crs = function (configDoc, releaseId) {
+    return model.list(configDoc, 'crs').filter(function (c) { return !releaseId || c.release === releaseId; })
+      .sort(function (a, b) { return lower(a.key) < lower(b.key) ? -1 : lower(a.key) > lower(b.key) ? 1 : 0; });
+  };
+
+  /** A CR by key (any case), or null. */
+  model.crOf = function (configDoc, key) {
+    var q = lower(key);
+    if (!q) { return null; }
+    return model.list(configDoc, 'crs').filter(function (c) { return lower(c.key) === q; })[0] || null;
+  };
+
+  /** May this user register releases and CRs and go live? Hub admins and change managers (FR-35). */
+  model.canManageReleases = function (configDoc, user) {
+    return model.isAdmin(configDoc, user) || hasName(model.settings(configDoc).changeManagers, user);
+  };
+
+  model.CR_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
+
+  /** Release form check: name required and unique, go-live a date (yyyy-mm-dd). */
+  model.checkRelease = function (configDoc, r) {
+    var e = {};
+    var name = String(r.name || '').trim();
+    if (!name) { e.name = 'Enter the release name'; }
+    else if (model.list(configDoc, 'releases').some(function (x) { return x.id !== r.id && lower(x.name) === lower(name); })) {
+      e.name = 'A release called ' + name + ' already exists';
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(r.goLive || '')) || isNaN(new Date(r.goLive + 'T00:00:00Z'))) { e.goLive = 'Enter the go-live date'; }
+    return e;
+  };
+
+  /** CR form check: key like CR-2481, unique; a planned release. isNew: the key is being added. */
+  model.checkCr = function (configDoc, c, isNew) {
+    var e = {};
+    var key = upper(c.key);
+    if (!key) { e.key = 'Enter the CR key, e.g. CR-2481'; }
+    else if (!model.CR_KEY.test(key)) { e.key = 'A CR key looks like CR-2481'; }
+    else if (isNew && model.crOf(configDoc, key)) { e.key = key + ' is already registered'; }
+    var rel = model.get(configDoc, 'releases', c.release);
+    if (!rel) { e.release = 'Choose the release'; }
+    else if (rel.status === 'Live') { e.release = rel.name + ' is live already: choose a planned release'; }
+    if (c.link && !/^https?:\/\//i.test(String(c.link))) { e.link = 'A link starts with https://'; }
+    return e;
+  };
+
+  /** An object of a stored key ("column:<table>|<column>", "table:", "field:", "screen:", "job:"), without the registers. */
+  function keyObject(key) {
+    var i = String(key).indexOf(':');
+    var kind = key.slice(0, i), rest = key.slice(i + 1);
+    if (kind === 'column') { var p = rest.split('|'); return { key: key, kind: 'column', table: p[0], column: p[1] }; }
+    if (kind === 'table') { return { key: key, kind: 'table', table: rest }; }
+    if (kind === 'field') { return { key: key, kind: 'field', field: rest }; }
+    if (kind === 'screen') { return { key: key, kind: 'screen', screen: rest }; }
+    if (kind === 'job') { return { key: key, kind: 'job', job: rest }; }
+    return null;
+  }
+  model.keyObject = keyObject;
+
+  /** The register objects a mapping version uses: its columns and screen fields, as keys. */
+  model.mappingObjectKeys = function (m) {
+    var out = [];
+    function add(k) { if (out.indexOf(k) === -1) { out.push(k); } }
+    [].concat(m.app || [], m.dwh || [], m.ext || []).forEach(function (r) {
+      if (r && r.table && r.column) { add('column:' + r.table + '|' + r.column); }
+      if (r && r.joinsTo && r.joinsTo.table && r.joinsTo.column) { add('column:' + r.joinsTo.table + '|' + r.joinsTo.column); }
+    });
+    [].concat(m.appFields || [], m.portalFields || []).forEach(function (f) { add('field:' + f); });
+    return out;
+  };
+
+  /** Mappings created or changed for a CR: the live record or its pending change names it. */
+  model.crMappings = function (mapDoc, key) {
+    var q = lower(key);
+    return model.list(mapDoc, 'mappings').filter(function (m) {
+      return lower(m.cr) === q || (m.pending && lower(m.pending.cr) === q);
+    });
+  };
+
+  /**
+   * The objects a CR changes (FR-35): the ones listed on it, and the columns
+   * and fields of the mappings created or changed for it (their proposed
+   * version, which is what the CR brings). Keys, no repeats.
+   */
+  model.crObjectKeys = function (cr, mapDoc) {
+    var out = (cr.objects || []).slice();
+    model.crMappings(mapDoc, cr.key).forEach(function (m) {
+      var w = m.pending && lower(m.pending.cr) === lower(cr.key) ? model.proposed(m) : m;
+      model.mappingObjectKeys(w).forEach(function (k) { if (out.indexOf(k) === -1) { out.push(k); } });
+    });
+    return out;
+  };
+
+  /** A readable name for an object key, from the registers when they know it. */
+  model.objectLabel = function (master, configDoc, key) {
+    var o = keyObject(key);
+    if (!o) { return key; }
+    if (o.kind === 'column') { return model.refName(master, o.table, o.column) || (o.table + '.' + o.column); }
+    if (o.kind === 'table') { var t = model.get(master, 'tables', o.table); return t ? model.tableName(t) : o.table; }
+    if (o.kind === 'field') { return fieldName(master, o.field); }
+    if (o.kind === 'screen') { var s = model.get(master, 'screens', o.screen); return s ? s.id + ' ' + s.name : o.screen; }
+    var j = model.get(configDoc, 'jobs', o.job);
+    return j ? j.name : o.job;
+  };
+
+  /** When the mapping was last checked: approved or marked verified, whichever is later. */
+  function lastCheck(m) {
+    var a = String(m.approvedAt || ''), v = String(m.verifiedAt || '');
+    return a > v ? a : v;
+  }
+
+  /**
+   * Live releases that changed this mapping after it was last checked:
+   * [{ release, objects: [key] }], oldest first. A mapping made for one of the
+   * release's own CRs is not flagged by that release.
+   */
+  model.recheck = function (m, master, configDoc) {
+    if (!m || m.workflow !== 'approved') { return []; }
+    var since = lastCheck(m);
+    var out = [];
+    model.releases(configDoc).filter(function (r) { return r.status === 'Live' && r.liveAt; })
+      .sort(function (a, b) { return String(a.liveAt) < String(b.liveAt) ? -1 : 1; })
+      .forEach(function (r) {
+        if (since && String(r.liveAt) <= since) { return; }
+        if ((r.crs || []).some(function (k) { return lower(k) === lower(m.cr); })) { return; }
+        var hit = (r.objects || []).filter(function (k) { var o = keyObject(k); return o && touches(m, o, master).length > 0; });
+        if (hit.length) { out.push({ release: r, objects: hit }); }
+      });
+    return out;
+  };
+
+  /**
+   * What Go live would do (US-22 AC-3, AC-4): { crs: [key], objects: [key],
+   * flagged: [mapping] }. Flagged are the mappings that are Complete now,
+   * were not made for one of its CRs and touch one of its objects.
+   */
+  model.goLivePreview = function (release, configDoc, mapDoc, master) {
+    var crs = model.crs(configDoc, release.id);
+    var keys = [];
+    crs.forEach(function (c) { model.crObjectKeys(c, mapDoc).forEach(function (k) { if (keys.indexOf(k) === -1) { keys.push(k); } }); });
+    var crKeys = crs.map(function (c) { return c.key; });
+    var objs = keys.map(keyObject).filter(Boolean);
+    var flagged = model.list(mapDoc, 'mappings').filter(function (m) {
+      if (crKeys.some(function (k) { return lower(k) === lower(m.cr); })) { return false; }
+      if (model.status(m, master, configDoc) !== 'Complete') { return false; }
+      return objs.some(function (o) { return touches(m, o, master).length > 0; });
+    });
+    return { crs: crKeys, objects: keys, flagged: flagged };
+  };
+
+  /** The release record after Go live, with the objects and CR keys frozen. */
+  model.goLive = function (release, preview, user, now) {
+    var r = clone(release);
+    r.status = 'Live';
+    r.liveAt = now;
+    r.liveBy = user;
+    r.crs = preview.crs.slice();
+    r.objects = preview.objects.slice();
+    return r;
+  };
+
+  /** Mark verified for a release (FR-15, US-23 AC-2): a new version with who and when; no review. */
+  model.markVerified = function (m, releaseName, user, now) {
+    var r = clone(m);
+    r.version = (m.version || 1) + 1;
+    r.verifiedRelease = releaseName;
+    r.verifiedAt = now;
+    r.verifiedBy = user;
+    r.history = (m.history || []).concat([{ version: r.version, verifiedFor: releaseName, verifiedBy: user, verifiedAt: now }]);
+    return r;
   };
 
   /**
@@ -1229,7 +1436,7 @@
       });
       if (!fromScreen && shallow <= 2) { lin.dwh.forEach(function (i) { retest[i.name] = 'DWH column'; }); }
       if (dom) { owners[dom.owner || dom.name] = dom.name; }
-      rows.push({ m: m, status: model.status(m, master), domain: dom ? dom.name : '', owner: dom ? dom.owner : '', via: via,
+      rows.push({ m: m, status: model.status(m, master, configDoc), domain: dom ? dom.name : '', owner: dom ? dom.owner : '', via: via,
         layers: layers, dev: dev, mismatches: n });
     });
     rows.sort(function (a, b) { return lower(a.m.field) < lower(b.m.field) ? -1 : 1; });
@@ -1303,7 +1510,7 @@
       var text = { app: lower(cols(lin.app)), dwh: lower(cols(lin.dwh)), ext: lower(cols(lin.ext)), screens: lower(scr) };
       var dom = model.get(configDoc, 'domains', m.domain);
       text.all = [lower(m.field), lower(m.description), lower(m.id), lower((m.tags || []).join(' ')), lower(m.cr), text.app, text.dwh, text.ext, text.screens].join(' \u0001 ');
-      return { m: m, lineage: lin, status: model.status(m, master), domainName: dom ? dom.name : '', text: text };
+      return { m: m, lineage: lin, status: model.status(m, master, configDoc), domainName: dom ? dom.name : '', text: text };
     });
   };
 
@@ -1347,7 +1554,7 @@
   };
 
   /** Mappings by screen field and by table column, built once per data version. */
-  model.browseIndex = function (mapDoc, master) {
+  model.browseIndex = function (mapDoc, master, configDoc) {
     var byField = {}, byColumn = {};
     function add(map, key, m) {
       map[key] = map[key] || [];
@@ -1360,11 +1567,12 @@
         if (r.joinsTo && r.joinsTo.table && r.joinsTo.column) { add(byColumn, r.joinsTo.table + '|' + r.joinsTo.column, m); }
       });
     });
-    return { byField: byField, byColumn: byColumn, master: master };
+    return { byField: byField, byColumn: byColumn, master: master, config: configDoc || null };
   };
 
-  var STATUS_RANK = { Complete: 5, Gap: 4, 'In review': 3, Returned: 2, Draft: 2, Requested: 1 };
-  var BROWSE_GROUP = { Complete: 'complete', Gap: 'gap', 'In review': 'progress', Returned: 'progress', Draft: 'progress', Requested: 'progress' };
+  var STATUS_RANK = { Complete: 6, 'Needs re-check': 5, Gap: 4, 'In review': 3, Returned: 2, Draft: 2, Requested: 1 };
+  // Needs re-check is still traced end to end; its own badge says it has to be checked (FR-34).
+  var BROWSE_GROUP = { Complete: 'complete', 'Needs re-check': 'complete', Gap: 'gap', 'In review': 'progress', Returned: 'progress', Draft: 'progress', Requested: 'progress' };
 
   /** Browse status chips (FR-32): Not mapped and Technical among them. */
   model.BROWSE_CHIPS = [
@@ -1373,8 +1581,8 @@
   ];
 
   /** One browse row: the mappings that use it and the status they give it. */
-  function browseRow(base, list, technical, master) {
-    var maps = (list || []).map(function (m) { return { id: m.id, field: m.field, status: model.status(m, master) }; })
+  function browseRow(base, list, technical, master, configDoc) {
+    var maps = (list || []).map(function (m) { return { id: m.id, field: m.field, status: model.status(m, master, configDoc) }; })
       .sort(function (a, b) { return (STATUS_RANK[b.status] || 0) - (STATUS_RANK[a.status] || 0); });
     base.mappings = maps;
     base.group = technical ? 'technical' : !maps.length ? 'notMapped' : BROWSE_GROUP[maps[0].status] || 'progress';
@@ -1394,7 +1602,7 @@
   model.browseRows = function (index, master, source, itemId) {
     if (source.kind === 'screens') {
       return model.fieldsOf(master, itemId).map(function (f) {
-        return browseRow({ id: f.id, name: f.label, position: f.position, kind: f.kind, usedAs: f.kind }, index.byField[f.id], f.kind === 'Technical', master);
+        return browseRow({ id: f.id, name: f.label, position: f.position, kind: f.kind, usedAs: f.kind }, index.byField[f.id], f.kind === 'Technical', master, index.config);
       });
     }
     var t = model.get(master, 'tables', itemId);
@@ -1408,7 +1616,7 @@
           if (u && used.indexOf(u) === -1) { used.push(u); }
         });
       });
-      return browseRow({ id: c.id, name: c.name, type: c.type, key: !!c.key, usedAs: used.join(', ') }, list, !!c.technical, master);
+      return browseRow({ id: c.id, name: c.name, type: c.type, key: !!c.key, usedAs: used.join(', ') }, list, !!c.technical, master, index.config);
     });
   };
 
@@ -1962,13 +2170,14 @@
     var out = [];
     if (b.kind === 'mappings') {
       var mapDoc = docs.mappings;
+      var release = docs.config ? model.settings(docs.config).currentRelease : '';
       var taken = {};
       b.items.forEach(function (it) {
         if (it.existing) {
           var live = model.get(mapDoc, 'mappings', it.existing);
           if (!live) { return; }
           var withChange = model.withPending(live, Object.assign({}, it.record, { workflow: 'review', submittedBy: b.submittedBy, submittedAt: b.submittedAt, reviewers: b.reviewers }));
-          var rec = model.approve(withChange, user, now);
+          var rec = model.approve(withChange, user, now, release);
           rec.importBatch = b.id;
           out.push({ coll: 'mappings', record: rec, original: live });
         } else {
@@ -1982,6 +2191,7 @@
           n.submittedBy = b.submittedBy; n.submittedAt = b.submittedAt;
           n.reviewers = b.reviewers.slice();
           n.approvedBy = user; n.approvedAt = now;
+          if (release) { n.verifiedRelease = release; }
           n.importBatch = b.id;
           n.history = [{ version: 1, approvedBy: user, approvedAt: now, submittedBy: b.submittedBy }];
           out.push({ coll: 'mappings', record: n, original: null });
@@ -2869,6 +3079,8 @@
       case 'jobs': return 'Job ' + (r.name || r.id);
       case 'apps': return 'Application ' + (r.name || r.id);
       case 'settings': return 'Hub settings';
+      case 'releases': return 'Release ' + (r.name || r.id);
+      case 'crs': return r.key || r.id;
       case 'mappings': return 'Mapping ' + r.id + (r.field ? ' ' + r.field : '');
       default: return coll + ' ' + r.id;
     }
@@ -3027,7 +3239,7 @@
   ui.frame = function (route) {
     var built = DMH.screens || {};
     var nav = ui.NAV.map(function (n) {
-      var on = n.id === route.screen;
+      var on = n.id === route.screen || !!(built[route.screen] && built[route.screen].nav === n.id);
       if (!built[n.id]) {
         return '<span class="dmh-nav dmh-nav-off" title="Coming in a later increment" data-nav="' + esc(n.id) + '">' + esc(n.label) + '</span>';
       }
@@ -3711,6 +3923,7 @@
     var n = model.clone(stored) || { id: 'main' };
     n.admins = ui.names(form.admins.value);
     n.governance = ui.names(form.governance.value);
+    n.changeManagers = ui.names(form.changeManagers.value);
     var mins = Number(form.syncMinutes.value);
     var e = {};
     if (!(mins >= 1 && mins <= 1440 && Math.round(mins) === mins)) { e.syncMinutes = 'Whole minutes, 1 to 1440'; }
@@ -3887,6 +4100,8 @@
         ui.row('Hub admins', 'admins', '<textarea name="admins" rows="3">' + esc(s.admins.join('\n')) + '</textarea>', 'Confluence display names, one per line. They see this screen and change tables.') +
         ui.row('Data governance team', 'governance', '<textarea name="governance" rows="3">' + esc(s.governance.join('\n')) + '</textarea>',
           'Reviews when a domain has no other reviewer than the submitter.') + '</div>' +
+        ui.row('Change managers', 'changeManagers', '<textarea name="changeManagers" rows="2">' + esc(s.changeManagers.join('\n')) + '</textarea>',
+          'With the hub admins, they register releases and CRs and click Go live.') +
         '<div class="dmh-cols">' +
         ui.row('DWH sync interval (minutes)', 'syncMinutes', '<input name="syncMinutes" type="number" min="1" max="1440" value="' + esc(s.syncMinutes) + '" class="dmh-narrow">',
           'Application DB to DWH. Used by "When will it show?".') +
@@ -4088,9 +4303,16 @@
         dom ? 'Leave empty to use the domain owner, ' + dom.owner : '') +
       ui.row('Tags', 'tags', '<input name="tags" value="' + esc((m.tags || []).join(', ')) + '" autocomplete="off">', 'Separated by commas') +
       '<div class="dmh-cols">' +
-      ui.row('Linked CR', 'cr', '<input name="cr" value="' + esc(m.cr) + '" placeholder="e.g. CR-2481" autocomplete="off">',
-        'When the mapping is created or changed for a CR. Leave empty when documenting an existing field.') +
-      ui.row('Target release', 'targetRelease', '<input name="targetRelease" value="' + esc(m.targetRelease) + '" placeholder="' + esc(rel || 'e.g. R25.2') + '" autocomplete="off">') +
+      ui.row('Linked CR', 'cr', '<input name="cr" value="' + esc(m.cr) + '" placeholder="e.g. CR-2481" autocomplete="off" list="dmh-cr-list" data-test="cr">' +
+        '<datalist id="dmh-cr-list">' + model.crs(config()).map(function (c) {
+          var r = model.get(config(), 'releases', c.release);
+          return '<option value="' + esc(c.key) + '">' + esc((c.title || '') + (r ? ' · ' + r.name : '')) + '</option>';
+        }).join('') + '</datalist>',
+        'When the mapping is created or changed for a CR. Pick one from Releases & CRs, or type it. Leave empty when documenting an existing field.') +
+      ui.row('Target release', 'targetRelease', '<input name="targetRelease" value="' + esc(m.targetRelease) + '" placeholder="' + esc(rel || 'e.g. R25.2') + '" autocomplete="off" list="dmh-rel-list" data-test="target-release">' +
+        '<datalist id="dmh-rel-list">' + model.releases(config()).filter(function (r) { return r.status !== 'Live'; }).map(function (r) {
+          return '<option value="' + esc(r.name) + '">' + esc('go-live ' + r.goLive) + '</option>';
+        }).join('') + '</datalist>') +
       '</div>' +
       '<label class="dmh-check" data-test="requested-only"><input type="checkbox" name="requestedOnly"' + (m.requestedOnly ? ' checked' : '') + ' data-rerender> ' +
       '<span><b>Requested only</b> — the field is needed but its sources are not known yet. Steps 2 and 3 become optional and it saves with status Requested.</span></label>';
@@ -4299,7 +4521,7 @@
   /* ------------------------------------------------------------------ */
 
   function readOnlyView(rec) {
-    var st = model.status(rec, master());
+    var st = model.status(rec, master(), config());
     var p = model.proposed(rec);
     var why = (p.isChange ? 'A change to this mapping is waiting for review' : 'It is waiting for review') +
       ((p.reviewers || []).length ? ' by ' + p.reviewers.join(', ') : '') + '. Withdraw it from My work to change it.';
@@ -4319,7 +4541,7 @@
     }).join('');
     var body = [step1, step2, step3, step4, step5][w.step - 1](m);
     var title = w.isChange ? 'Change ' + w.id + (w.base && w.base.field ? ' · ' + w.base.field : '') : w.id ? 'Edit ' + w.id + (w.base && w.base.field ? ' · ' + w.base.field : '') : 'New mapping';
-    var st = w.base ? model.status(w.base, master()) : '';
+    var st = w.base ? model.status(w.base, master(), config()) : '';
     var saved = w.dirty ? 'Unsaved changes' : w.savedAt ? 'Draft saved at ' + w.savedAt : w.base ? 'Saved' : '';
     var last = w.step === 5;
     var primary = last
@@ -4346,6 +4568,19 @@
     var name = el.name;
     if (!name || name === 'newField' || name === 'newKind') { return false; }
     if (name === 'tags') { m.tags = ui.names(el.value); return true; }
+    if (name === 'cr') {
+      // A registered CR brings its release (US-22 AC-1).
+      m.cr = el.value;
+      var c = model.crOf(config(), el.value);
+      var r = c ? model.get(config(), 'releases', c.release) : null;
+      if (r) {
+        m.cr = c.key;
+        m.targetRelease = r.name;
+        var tr = el.form && el.form.querySelector('[name=targetRelease]');
+        if (tr) { tr.value = r.name; }
+      }
+      return true;
+    }
     if (name === 'reviewer') {
       m.reviewers = el.value === '__gov__' ? model.settings(config()).governance.slice() : el.value ? [el.value] : [];
       return true;
@@ -4708,6 +4943,7 @@
 
   function mappings() { return state.files.mappings.doc; }
   function master() { return state.files.master.doc; }
+  function config() { return state.files.config.doc; }
   function same(a, b) { return String(a || '').toLowerCase() === String(b || '').toLowerCase(); }
   function mine(w) { return same(w.isChange ? w.editedBy : w.createdBy, state.user) || same(w.submittedBy, state.user); }
   /** The version being worked on: a pending change to an approved mapping, or the mapping itself. */
@@ -4753,7 +4989,7 @@
 
   function rowHtml(tab, m) {
     var w = work(m);
-    var st = tab.id === 'approved' ? model.status(m, master()) : model.status(w, master());
+    var st = tab.id === 'approved' ? model.status(m, master(), config()) : model.status(w, master(), config());
     var extra = '';
     if (tab.id === 'returned' && w.reviewComment) {
       extra = '<div class="dmh-note dmh-note-bad" data-test="work-comment">' + esc(w.reviewComment.by || 'Reviewer') + ': ' + esc(w.reviewComment.text) + '</div>';
@@ -5021,10 +5257,10 @@
   function mappings() { return state.files.mappings.doc; }
   function config() { return state.files.config.doc; }
 
-  var cache = { maps: null, master: null, index: null };
+  var cache = { maps: null, master: null, config: null, index: null };
   function index() {
-    if (cache.maps !== mappings() || cache.master !== master()) {
-      cache = { maps: mappings(), master: master(), index: model.browseIndex(mappings(), master()) };
+    if (cache.maps !== mappings() || cache.master !== master() || cache.config !== config()) {
+      cache = { maps: mappings(), master: master(), config: config(), index: model.browseIndex(mappings(), master(), config()) };
     }
     return cache.index;
   }
@@ -5085,7 +5321,10 @@
     var body = shown.map(function (r) {
       var b = GROUP_BADGE[r.group];
       // in progress: show the mapping's own status (Requested, Draft, In review), not one label for all
-      if (r.group === 'progress') { b = [model.statusChip(r.mappings[0].status), '']; }
+      if (r.group === 'progress') {
+        b = r.mappings[0].status === 'Returned' ? ['Returned', 'dmh-badge-bad'] : [model.statusChip(r.mappings[0].status), ''];
+      }
+      if (r.mappings.length && r.mappings[0].status === 'Needs re-check') { b = ['Needs re-check', 'dmh-badge-warn']; }
       var first = src.kind === 'screens'
         ? '<td>' + esc(r.position == null ? '' : r.position) + '</td><td>' + esc(r.name) + '</td><td>' + esc(r.kind || '') + '</td>'
         : '<td class="dmh-mono">' + esc(r.name) + (r.key ? ' <span class="dmh-muted">key</span>' : '') + '</td><td class="dmh-mono">' + esc(r.type || '') + '</td><td>' + esc(r.usedAs || '') + '</td>';
@@ -5246,7 +5485,7 @@
       }
       if (!state.mapSel || state.mapSel.id !== m.id) { state.mapSel = { id: m.id, key: null }; }
       var lin = model.lineage(m, master(), config());
-      var status = model.status(m, master());
+      var status = model.status(m, master(), config());
       var dom = model.get(config(), 'domains', m.domain);
       var editable = model.canEdit(m);
       var p = model.proposed(m);
@@ -5270,6 +5509,20 @@
         bar = '<div class="dmh-note" data-test="status-bar">Waiting for review by ' + esc((m.reviewers || []).join(', ') || 'a reviewer') +
           (m.submittedAt ? ' since ' + esc(ui.when(m.submittedAt)) : '') + '.' + decide + '</div>';
       }
+      var re = status === 'Needs re-check' ? model.recheck(m, master(), config()) : [];
+      var verifyFor = re.length ? (model.settings(config()).currentRelease || re[re.length - 1].release.name) : '';
+      if (re.length) {
+        var changed = re.map(function (x) {
+          return '<li data-test="recheck-release"><b>' + esc(x.release.name) + '</b> (live ' + esc(ui.when(x.release.liveAt)) + ') changed ' +
+            x.objects.map(function (k) { return '<span class="dmh-mono">' + esc(model.objectLabel(master(), config(), k)) + '</span>'; }).join(', ') + '</li>';
+        }).join('');
+        bar = '<div class="dmh-note dmh-note-warn" data-test="recheck-banner"><b>Needs re-check.</b> Last verified for ' +
+          esc(m.verifiedRelease || 'no release recorded') + '. Since then:<ul class="dmh-plain">' + changed + '</ul>' +
+          'If the mapping is still right, mark it verified. If not, change it: the change goes through review as usual. ' +
+          '<button type="button" class="dmh-btn dmh-primary" data-act="verify" data-write data-test="mark-verified">Mark verified for ' + esc(verifyFor) + '</button>' +
+          (editable ? ' <a class="dmh-btn" href="' + ui.href('edit', m.id) + '" data-write data-test="recheck-edit">' + (m.pending ? 'Continue the change' : 'Change mapping') + '</a>' : '') +
+          '</div>' + bar;
+      }
       var cols = COLUMNS.map(function (c) {
         var list = lin[c.key];
         var empty = c.key === 'ext' && m.notExtracted ? 'Not extracted yet (gap)' : 'Nothing recorded';
@@ -5278,7 +5531,7 @@
       }).join('<div class="dmh-lflow" aria-hidden="true">→</div>');
       main.innerHTML = '<div class="dmh-card dmh-maphead" data-test="mapping-head"><div>' +
         '<div class="dmh-eyebrow">' + esc(dom ? dom.name : 'No domain') + ' · <span class="dmh-mono">' + esc(m.id) + '</span></div>' +
-        '<h1>' + esc(m.field) + ' <span class="dmh-badge' + (status === 'Complete' ? ' dmh-badge-ok' : status === 'Gap' ? ' dmh-badge-warn' : '') + '" data-test="status">' + esc(status) + '</span>' +
+        '<h1>' + esc(m.field) + ' <span class="dmh-badge' + (status === 'Complete' ? ' dmh-badge-ok' : status === 'Gap' || status === 'Needs re-check' ? ' dmh-badge-warn' : '') + '" data-test="status">' + esc(status) + '</span>' +
         (lin.derived ? ' <span class="dmh-badge" data-test="derived">Derived field</span>' : '') + '</h1>' +
         (m.description ? '<p>' + esc(m.description) + '</p>' : '') +
         (m.cr ? '<p class="dmh-muted">' + esc(m.cr) + (m.targetRelease ? ' · target ' + esc(m.targetRelease) : '') + '</p>' : '') + '</div>' +
@@ -5291,7 +5544,9 @@
         '<div class="dmh-card" data-test="ownership"><h2>Ownership</h2><table class="dmh-kv">' +
         '<tr><th>Business owner</th><td data-test="owner">' + esc(m.owner || (dom ? dom.owner + ' (domain owner)' : '—')) + '</td></tr>' +
         '<tr><th>Approved by</th><td data-test="approver">' + esc(m.approvedBy || (m.workflow === 'approved' ? 'Not recorded' : 'Not approved yet')) + '</td></tr>' +
-        '<tr><th>Last verified release</th><td data-test="verified">' + esc(m.verifiedRelease || 'Not verified yet') + '</td></tr>' +
+        '<tr><th>Last verified release</th><td data-test="verified">' + esc(m.verifiedRelease || 'Not verified yet') +
+          (m.verifiedBy ? ' <span class="dmh-muted">(' + esc(m.verifiedBy) + ', ' + esc(ui.when(m.verifiedAt)) + ')</span>' : '') + '</td></tr>' +
+        '<tr><th>Version</th><td data-test="version">' + esc(String(m.version || (model.isLive(m) ? 1 : 0) || '—')) + '</td></tr>' +
         '<tr><th>Last saved</th><td>' + esc((m.updatedBy || '') + (m.updatedAt ? ', ' + ui.when(m.updatedAt) : '')) + '</td></tr></table></div></div>';
 
       main.querySelectorAll('img[data-shot]').forEach(function (img) {
@@ -5302,11 +5557,284 @@
         var it = e.target.closest('[data-item]');
         if (it) { state.mapSel.key = it.getAttribute('data-item'); DMH.app.render(); return; }
         if (e.target.closest('[data-act=copy]')) { copyLink(); }
+        var v = e.target.closest('[data-act=verify]');
+        if (v && !v.disabled) {
+          v.disabled = true;
+          var rec = model.markVerified(m, verifyFor, state.user, new Date().toISOString());
+          ui.save('mappings', [ui.put('mappings', rec, m)], 'Verified for ' + verifyFor + ' by you. Version ' + rec.version + ' saved.');
+        }
         if (e.target.closest('[data-act=submit-step]')) {
           // Submitting goes through the wizard's last step, where the checks and the reviewer are shown (US-16 AC-4).
           state.wiz = null;
           state.openStep = { id: m.id, step: 5 };
           ui.go('edit', m.id);
+        }
+      };
+    }
+  };
+}(window.DMH = window.DMH || {}));
+
+/* ==================== dmh-screen-releases.js ==================== */
+
+/*
+ * dmh-screen-releases.js — Data Mapping Hub · Releases & CRs (FR-35; US-22)
+ * and the page of one CR
+ *
+ * Hub admins and change managers register releases (name, go-live date,
+ * Planned or Live) and, under each, CRs (key, title, Jira link, and the
+ * objects the CR changes). A CR page lists those objects, the mappings
+ * created or changed for it with their review status, and its saved impact
+ * analyses. Go live shows in a dialog how many mappings will be flagged Needs
+ * re-check, then makes the release Live and current in one save.
+ *
+ * Address: #dmh:releases, #dmh:cr/<CR key>.
+ */
+(function (DMH) {
+  'use strict';
+
+  var model = DMH.model;
+  var ui = DMH.ui;
+  var state = DMH.state;
+  var esc = ui.esc;
+  var screens = DMH.screens = DMH.screens || {};
+
+  function master() { return state.files.master.doc; }
+  function config() { return state.files.config.doc; }
+  function mappings() { return state.files.mappings.doc; }
+  function canManage() { return state.canWrite !== false && model.canManageReleases(config(), state.user); }
+
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
+
+  /** "12 Jan 2027" from yyyy-mm-dd. */
+  function day(d) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(d || ''));
+    if (!m) { return d || ''; }
+    return Number(m[3]) + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(m[2]) - 1] + ' ' + m[1];
+  }
+
+  /** Words for where a mapping of a CR is: its review status. */
+  function reviewText(m, key) {
+    var forChange = m.pending && String(m.pending.cr || '').toLowerCase() === String(key).toLowerCase();
+    var w = forChange ? model.proposed(m) : m;
+    var st = model.status(w, master(), config());
+    if (forChange && w.workflow !== 'approved') { return 'Change ' + (st === 'In review' ? 'in review' : st.toLowerCase()); }
+    return st === 'Gap' ? 'Has gaps' : st;
+  }
+
+  /* ---- Release form ---- */
+
+  function editRelease(r) {
+    var isNew = !r;
+    r = r || { status: 'Planned' };
+    ui.modal(isNew ? 'Add a release' : 'Edit release ' + r.name, '<form class="dmh-form" novalidate>' +
+      ui.row('Release name *', 'name', '<input name="name" value="' + esc(r.name || '') + '" autocomplete="off">', 'As in Jira, e.g. R25.2') +
+      ui.row('Go-live date *', 'goLive', '<input name="goLive" type="date" value="' + esc(r.goLive || '') + '">') + '</form>', [
+      { label: isNew ? 'Add release' : 'Save', act: 'ok', primary: true }, { label: 'Cancel', act: 'cancel' }
+    ], function (act, dlg) {
+      if (act !== 'ok') { return true; }
+      var f = dlg.querySelector('form');
+      var n = model.clone(r);
+      n.id = r.id || model.newId('REL', function (id) { return !!model.get(config(), 'releases', id); });
+      n.name = f.name.value.trim();
+      n.goLive = f.goLive.value;
+      n.status = r.status || 'Planned';
+      if (!ui.showErrors(f, model.checkRelease(config(), n))) { return false; }
+      return ui.save('config', [ui.put('releases', n, isNew ? null : r)], isNew ? 'Release ' + n.name + ' added' : 'Release saved');
+    });
+  }
+
+  /* ---- CR form ---- */
+
+  /** Lines of TABLE.COLUMN, screen IDs, field IDs or job names -> { keys, unmatched } (as in impact analysis). */
+  function readObjects(text) {
+    var all = model.impactObjects(master(), config());
+    var keys = [], unmatched = [];
+    String(text || '').split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean).forEach(function (l) {
+      var hit = all.filter(function (o) { return o.label.toLowerCase() === l.toLowerCase(); });
+      if (!hit.length) { hit = model.matchObjects(l, all); }
+      if (!hit.length) { unmatched.push(l); return; }
+      hit.forEach(function (o) { if (keys.indexOf(o.key) === -1) { keys.push(o.key); } });
+    });
+    return { keys: keys, unmatched: unmatched };
+  }
+
+  function editCr(c, releaseId) {
+    var isNew = !c;
+    c = c || { release: releaseId || '' };
+    var planned = model.releases(config()).filter(function (r) { return r.status !== 'Live' || r.id === c.release; });
+    var lines = (c.objects || []).map(function (k) { return model.objectLabel(master(), config(), k); }).join('\n');
+    ui.modal(isNew ? 'Add a CR' : 'Edit ' + c.key, '<form class="dmh-form" novalidate>' +
+      ui.row('CR key *', 'key', '<input name="key" value="' + esc(c.key || '') + '" placeholder="CR-2481" autocomplete="off"' + (isNew ? '' : ' readonly') + '>',
+        isNew ? 'As in Jira. The hub never writes to Jira.' : 'The key cannot change: mappings refer to it.') +
+      ui.row('Title', 'title', '<input name="title" value="' + esc(c.title || '') + '" autocomplete="off">') +
+      ui.row('Release *', 'release', '<select name="release"><option value="">Choose release</option>' + planned.map(function (r) {
+        return '<option value="' + esc(r.id) + '"' + (r.id === c.release ? ' selected' : '') + '>' + esc(r.name + ' · ' + day(r.goLive)) + '</option>';
+      }).join('') + '</select>') +
+      ui.row('Jira link', 'link', '<input name="link" value="' + esc(c.link || '') + '" placeholder="https://jira.example.com/browse/CR-2481" autocomplete="off">') +
+      ui.row('Objects this CR changes', 'objects', '<textarea name="objects" rows="5" data-test="cr-objects">' + esc(lines) + '</textarea>',
+        'One per line: TABLE.COLUMN, a table, a screen ID, a field ID or a job. The columns and fields of mappings made for this CR count too, without listing them here.') +
+      '</form>', [
+      { label: isNew ? 'Add CR' : 'Save', act: 'ok', primary: true }, { label: 'Cancel', act: 'cancel' }
+    ], function (act, dlg) {
+      if (act !== 'ok') { return true; }
+      var f = dlg.querySelector('form');
+      var n = model.clone(c);
+      n.key = String(f.key.value || '').trim().toUpperCase();
+      n.id = c.id || n.key;
+      n.title = f.title.value.trim();
+      n.release = f.release.value;
+      n.link = f.link.value.trim();
+      var objs = readObjects(f.objects.value);
+      n.objects = objs.keys;
+      var e = model.checkCr(config(), n, isNew);
+      if (!isNew && c.release === n.release) { delete e.release; }   // a CR of a live release can still be edited
+      if (objs.unmatched.length) { e.objects = 'Not found in the registers: ' + objs.unmatched.join(', '); }
+      if (!ui.showErrors(f, e)) { return false; }
+      return ui.save('config', [ui.put('crs', n, isNew ? null : c)], isNew ? n.key + ' added' : n.key + ' saved');
+    });
+  }
+
+  /* ---- Go live (US-22 AC-3, AC-4) ---- */
+
+  function goLive(r) {
+    var p = model.goLivePreview(r, config(), mappings(), master());
+    var crs = p.crs.length ? p.crs.join(', ') : 'no CRs';
+    var body;
+    if (!p.objects.length) {
+      body = '<p class="dmh-note dmh-note-warn" data-test="golive-empty"><b>Nothing will be flagged.</b> ' + esc(r.name) + ' has ' + esc(crs) +
+        ', and none of them lists an object or has a mapping made for it. Add the objects to its CRs first if the release changes tables, columns, screens or jobs.</p>' +
+        '<p>Go live anyway? ' + esc(r.name) + ' becomes the current release.</p>';
+    } else {
+      var list = p.flagged.slice(0, 15).map(function (m) {
+        return '<li><span class="dmh-mono">' + esc(m.id) + '</span> ' + esc(m.field) + '</li>';
+      }).join('');
+      body = '<p data-test="golive-count"><b>' + plural(p.flagged.length, 'mapping') + ' will be flagged Needs re-check.</b></p>' +
+        '<p class="dmh-muted">' + esc(r.name) + ' (' + esc(crs) + ') changes ' + plural(p.objects.length, 'object') + '. Complete mappings that use one of them, ' +
+        'other than those made for these CRs, are flagged until someone marks them verified.</p>' +
+        (list ? '<ul class="dmh-plain" data-test="golive-list">' + list + (p.flagged.length > 15 ? '<li class="dmh-muted">and ' + (p.flagged.length - 15) + ' more</li>' : '') + '</ul>' : '') +
+        '<p>' + esc(r.name) + ' becomes the current release. Go live cannot be undone.</p>';
+    }
+    ui.modal('Go live with ' + r.name + '?', body, [
+      { label: 'Go live', act: 'ok', primary: true }, { label: 'Cancel', act: 'cancel' }
+    ], function (act) {
+      if (act !== 'ok') { return true; }
+      var now = new Date().toISOString();
+      var live = model.goLive(r, p, state.user, now);
+      var stored = model.get(config(), 'settings', 'main');
+      var s = model.clone(stored) || { id: 'main' };
+      s.currentRelease = r.name;
+      return ui.save('config', [ui.put('releases', live, r), ui.put('settings', s, stored)],
+        r.name + ' is live · ' + plural(p.flagged.length, 'mapping') + ' flagged Needs re-check');
+    });
+  }
+
+  function remove(coll, rec, what) {
+    ui.confirm('Delete ' + what + '?', '<p>' + esc(what) + ' is removed from the hub. Mappings that name it keep the name as text.</p>', 'Delete', 'Cancel', true)
+      .then(function (ok) { return ok && ui.save('config', [ui.del(coll, rec)], what + ' deleted'); })
+      .then(function (done) { if (done && coll === 'crs') { ui.go('releases'); } });
+  }
+
+  /* ---- Releases list ---- */
+
+  function releaseCard(r, current) {
+    var crs = model.crs(config(), r.id);
+    var manage = canManage();
+    var live = r.status === 'Live';
+    var rows = crs.map(function (c) {
+      var maps = model.crMappings(mappings(), c.key);
+      var objs = model.crObjectKeys(c, mappings());
+      return '<tr data-test="cr-row" data-cr="' + esc(c.key) + '"><td><a class="dmh-link dmh-mono" href="' + ui.href('cr', c.key) + '">' + esc(c.key) + '</a></td>' +
+        '<td>' + esc(c.title || '') + '</td><td>' + plural(maps.length, 'mapping') + '</td><td>' + plural(objs.length, 'object') + '</td></tr>';
+    }).join('');
+    var actions = manage ? (live ? '' :
+      '<button type="button" class="dmh-btn" data-act="add-cr" data-rel="' + esc(r.id) + '" data-write data-test="add-cr">Add CR</button>' +
+      '<button type="button" class="dmh-btn" data-act="edit-rel" data-rel="' + esc(r.id) + '" data-write data-test="edit-release">Edit</button>' +
+      (crs.length ? '' : '<button type="button" class="dmh-btn dmh-danger" data-act="del-rel" data-rel="' + esc(r.id) + '" data-write data-test="delete-release">Delete</button>') +
+      '<button type="button" class="dmh-btn dmh-primary" data-act="go-live" data-rel="' + esc(r.id) + '" data-write data-test="go-live">Go live</button>') : '';
+    return '<div class="dmh-card" data-test="release" data-release="' + esc(r.name) + '"><div class="dmh-card-head"><div>' +
+      '<h2>' + esc(r.name) + ' <span class="dmh-badge' + (live ? ' dmh-badge-ok' : '') + '" data-test="release-status">' + esc(live ? 'Live' : 'Planned') + '</span>' +
+      (current ? ' <span class="dmh-badge" data-test="current">Current release</span>' : '') + '</h2>' +
+      '<p class="dmh-muted">Go-live ' + esc(day(r.goLive)) + (live ? ' · went live ' + esc(ui.when(r.liveAt)) + (r.liveBy ? ' by ' + esc(r.liveBy) : '') +
+        ' · ' + plural((r.objects || []).length, 'object') + ' changed' : '') + '</p></div>' +
+      '<div class="dmh-head-actions">' + actions + '</div></div>' +
+      (rows ? '<table class="dmh-table"><thead><tr><th>CR</th><th>Title</th><th>Mappings</th><th>Objects changed</th></tr></thead><tbody>' + rows + '</tbody></table>'
+        : '<p class="dmh-empty">No CRs yet.</p>') + '</div>';
+  }
+
+  screens.releases = {
+    render: function (main) {
+      var list = model.releases(config()).slice().reverse();
+      var cur = model.settings(config()).currentRelease;
+      var manage = canManage();
+      main.innerHTML = '<div class="dmh-page-head"><div class="dmh-card-head"><div><h1>Releases &amp; CRs</h1>' +
+        '<p>Releases and their change requests. Go live flags the mappings a release changed as Needs re-check. Jira stays the owner of CRs: the hub only links to them.</p>' +
+        '<p data-test="current-release">Current release: <b>' + esc(cur || 'none yet') + '</b></p></div>' +
+        '<div class="dmh-head-actions">' + (manage ? '<button type="button" class="dmh-btn dmh-primary" data-act="add-rel" data-write data-test="add-release">Add release</button>' : '') +
+        '</div></div>' + (manage ? '' : '<p class="dmh-muted" data-test="manage-note">Hub admins and change managers register releases and CRs.</p>') + '</div>' +
+        (list.length ? list.map(function (r) { return releaseCard(r, r.name === cur); }).join('')
+          : '<div class="dmh-placeholder" data-test="no-releases"><p>No releases yet.' + (manage ? ' Add the next release, then its CRs.' : '') + '</p></div>');
+      main.onclick = function (e) {
+        var b = e.target.closest('[data-act]');
+        if (!b || b.disabled) { return; }
+        var act = b.getAttribute('data-act');
+        var r = model.get(config(), 'releases', b.getAttribute('data-rel'));
+        if (act === 'add-rel') { editRelease(null); }
+        if (act === 'edit-rel' && r) { editRelease(r); }
+        if (act === 'del-rel' && r) { remove('releases', r, 'Release ' + r.name); }
+        if (act === 'add-cr' && r) { editCr(null, r.id); }
+        if (act === 'go-live' && r) { goLive(r); }
+      };
+    }
+  };
+
+  /* ---- One CR (US-22 AC-2) ---- */
+
+  screens.cr = {
+    nav: 'releases',
+    render: function (main, route) {
+      var c = model.crOf(config(), route.id);
+      if (!c) {
+        main.innerHTML = '<div class="dmh-placeholder" data-test="not-found"><h2>' + esc(route.id || 'CR') + ' is not registered</h2>' +
+          '<p><a class="dmh-link" href="' + ui.href('releases') + '">Releases &amp; CRs</a></p></div>';
+        return;
+      }
+      var r = model.get(config(), 'releases', c.release);
+      var maps = model.crMappings(mappings(), c.key);
+      var keys = model.crObjectKeys(c, mappings());
+      var listed = c.objects || [];
+      var manage = canManage();
+      var objs = keys.map(function (k) {
+        return '<li data-test="cr-object"><span class="dmh-mono">' + esc(model.objectLabel(master(), config(), k)) + '</span> <span class="dmh-tag">' +
+          (listed.indexOf(k) !== -1 ? 'listed on the CR' : 'from a mapping') + '</span></li>';
+      }).join('');
+      var rows = maps.map(function (m) {
+        return '<tr data-test="cr-mapping" data-map="' + esc(m.id) + '"><td><a class="dmh-link" href="' + ui.href('mapping', m.id) + '">' + esc(m.field) + '</a>' +
+          '<div class="dmh-muted dmh-mono">' + esc(m.id) + '</div></td><td data-test="review-status">' + esc(reviewText(m, c.key)) + '</td>' +
+          '<td>' + esc(m.version ? 'v' + m.version : '') + '</td></tr>';
+      }).join('');
+      main.innerHTML = '<div class="dmh-card dmh-maphead" data-test="cr-head"><div>' +
+        '<div class="dmh-eyebrow"><a class="dmh-link" href="' + ui.href('releases') + '">Releases &amp; CRs</a> · ' + esc(r ? r.name + ' (' + (r.status === 'Live' ? 'Live' : 'Planned') + ')' : 'no release') + '</div>' +
+        '<h1><span class="dmh-mono">' + esc(c.key) + '</span> ' + esc(c.title || '') + '</h1>' +
+        (c.link ? '<p><a class="dmh-link" href="' + esc(c.link) + '" target="_blank" rel="noopener noreferrer" data-test="jira-link">Open in Jira</a></p>' : '') + '</div>' +
+        '<div class="dmh-head-actions">' + (manage ? '<button type="button" class="dmh-btn" data-act="edit" data-write data-test="edit-cr">Edit</button>' +
+          (r && r.status !== 'Live' ? '<button type="button" class="dmh-btn dmh-danger" data-act="delete" data-write data-test="delete-cr">Delete</button>' : '') : '') +
+        (keys.length ? '<button type="button" class="dmh-btn" data-act="impact" data-test="cr-impact">Impact analysis for this CR</button>' : '') + '</div></div>' +
+        '<div class="dmh-two"><div class="dmh-card" data-test="cr-objects-card"><h2>Objects this CR changes <span class="dmh-count">' + keys.length + '</span></h2>' +
+        (objs ? '<ul class="dmh-plain">' + objs + '</ul>' : '<p class="dmh-empty">None listed and no mapping made for it yet. Go live of its release flags nothing for this CR.</p>') + '</div>' +
+        '<div class="dmh-card" data-test="cr-analyses"><h2>Saved impact analyses</h2><p class="dmh-empty">None saved for this CR yet.</p></div></div>' +
+        '<div class="dmh-card"><h2>Mappings created or changed for it <span class="dmh-count">' + maps.length + '</span></h2>' +
+        (rows ? '<table class="dmh-table" data-test="cr-mappings"><thead><tr><th>Mapping</th><th>Status</th><th>Version</th></tr></thead><tbody>' + rows + '</tbody></table>'
+          : '<p class="dmh-empty">No mapping names this CR yet. Pick it as Linked CR in the mapping wizard.</p>') + '</div>';
+      main.onclick = function (e) {
+        var b = e.target.closest('[data-act]');
+        if (!b || b.disabled) { return; }
+        var act = b.getAttribute('data-act');
+        if (act === 'edit') { editCr(c); }
+        if (act === 'delete') { remove('crs', c, c.key); }
+        if (act === 'impact') {
+          // US-19 AC-3: the CR's objects are the start list.
+          state.impact = { keys: keys.slice(), change: 'logic', newType: '', view: 'ba', unmatched: [], from: null, cr: c.key };
+          ui.go('impact');
         }
       };
     }
@@ -5409,7 +5937,7 @@
     var now = new Date().toISOString();
     var fileKey = imp.kind(b.kind).target;
     if (act === 'approve') {
-      var ch = imp.approveChanges(b, { mappings: mappings(), master: master() }, state.user, now);
+      var ch = imp.approveChanges(b, { mappings: mappings(), master: master(), config: config() }, state.user, now);
       return ui.save(fileKey, ch.map(function (c) { return ui.put(c.coll, c.record, c.original); }), b.id + ' approved and published · ' + (ch.length - 1) + ' records');
     }
     if (act === 'return') {
@@ -5466,8 +5994,8 @@
   function decide(m, act) {
     var now = new Date().toISOString();
     if (act === 'approve') {
-      var rec = model.approve(m, state.user, now);
-      var st = model.status(rec, master());
+      var rec = model.approve(m, state.user, now, model.settings(config()).currentRelease);
+      var st = model.status(rec, master(), config());
       return ui.save('mappings', [ui.put('mappings', rec, m)], m.id + ' approved and published · ' + (st === 'Complete' ? 'Complete' : 'Has gaps'));
     }
     if (act === 'return') {
@@ -5657,6 +6185,7 @@
       var label = startLabel(chosen);
       var res = chosen.length ? model.impact(mappings(), master(), config(), { objects: chosen, change: s.change, newType: s.newType }) : null;
       var change = model.changeType(s.change);
+      var crs = model.crs(config());
 
       var chips = chosen.map(function (o) {
         return '<span class="dmh-chip" data-test="start-chip" data-key="' + esc(o.key) + '">' + esc(o.label) +
@@ -5675,7 +6204,10 @@
         '<div class="dmh-chips" data-test="start">' + (chips || '<span class="dmh-muted">Nothing chosen yet</span>') + '</div>' +
         '<details' + (s.unmatched.length ? ' open' : '') + '><summary>Paste several (one TABLE.COLUMN, screen ID or job per line)</summary>' +
         '<textarea rows="4" class="dmh-wide" data-test="paste"></textarea><button type="button" class="dmh-btn" data-act="paste" data-test="paste-add">Add these</button></details>' + unmatched + '</div>' +
-        '<div><label class="dmh-label" for="dmh-imp-type">Type of change</label><select id="dmh-imp-type" data-test="change">' + types + '</select>' +
+        '<div>' + (crs.length ? '<label class="dmh-label" for="dmh-imp-cr">Or start from a CR</label><select id="dmh-imp-cr" data-test="from-cr"><option value="">Choose CR</option>' +
+          crs.map(function (c) { return '<option value="' + esc(c.key) + '"' + (c.key === s.cr ? ' selected' : '') + '>' + esc(c.key + (c.title ? ' · ' + c.title : '')) + '</option>'; }).join('') +
+          '</select>' + (s.cr ? '<p class="dmh-muted" data-test="cr-loaded">Start list loaded from <a class="dmh-link" href="' + ui.href('cr', s.cr) + '">' + esc(s.cr) + '</a></p>' : '') : '') +
+        '<label class="dmh-label" for="dmh-imp-type">Type of change</label><select id="dmh-imp-type" data-test="change">' + types + '</select>' +
         (s.change === 'type' ? '<label class="dmh-label" for="dmh-imp-new">New data type <span class="dmh-muted">(optional)</span></label>' +
           '<input id="dmh-imp-new" data-test="new-type" placeholder="e.g. DECIMAL(20,4)" value="' + esc(s.newType) + '">' +
           (s.newType && !model.parseType(s.newType) ? '<span class="dmh-err">Not a data type the hub knows</span>' : '') : '') +
@@ -5709,6 +6241,16 @@
       pick.addEventListener('change', function () {
         if (all.some(function (o) { return o.label === pick.value; })) { addPicked(); }
       });
+      var fc = main.querySelector('[data-test=from-cr]');
+      if (fc) {
+        fc.onchange = function () {
+          // US-19 AC-3: the CR's objects (listed, and from its mappings) become the start list.
+          var c = model.crOf(config(), fc.value);
+          s.cr = c ? c.key : '';
+          if (c) { s.keys = model.crObjectKeys(c, mappings()); s.unmatched = []; s.from = null; }
+          DMH.app.render();
+        };
+      }
       main.querySelector('[data-test=change]').onchange = function (e) { s.change = e.target.value; DMH.app.render(); };
       var nt = main.querySelector('[data-test=new-type]');
       if (nt) { nt.onchange = function () { s.newType = nt.value.trim(); DMH.app.render(); }; }
@@ -5720,7 +6262,7 @@
         var act = b.getAttribute('data-act');
         if (act === 'add') { addPicked(); }
         if (act === 'remove') { s.keys = s.keys.filter(function (k) { return k !== b.getAttribute('data-key'); }); DMH.app.render(); }
-        if (act === 'clear') { s.keys = []; s.unmatched = []; s.newType = ''; DMH.app.render(); }
+        if (act === 'clear') { s.keys = []; s.unmatched = []; s.newType = ''; s.cr = ''; DMH.app.render(); }
         if (act === 'paste') {
           s.unmatched = main.querySelector('[data-test=paste]').value.split(/\r?\n/).map(function (l) { return l.trim(); })
             .filter(function (l) { return l && !add(l); });

@@ -141,6 +141,7 @@
       var label = startLabel(chosen);
       var res = chosen.length ? model.impact(mappings(), master(), config(), { objects: chosen, change: s.change, newType: s.newType }) : null;
       var change = model.changeType(s.change);
+      var crs = model.crs(config());
 
       var chips = chosen.map(function (o) {
         return '<span class="dmh-chip" data-test="start-chip" data-key="' + esc(o.key) + '">' + esc(o.label) +
@@ -159,7 +160,10 @@
         '<div class="dmh-chips" data-test="start">' + (chips || '<span class="dmh-muted">Nothing chosen yet</span>') + '</div>' +
         '<details' + (s.unmatched.length ? ' open' : '') + '><summary>Paste several (one TABLE.COLUMN, screen ID or job per line)</summary>' +
         '<textarea rows="4" class="dmh-wide" data-test="paste"></textarea><button type="button" class="dmh-btn" data-act="paste" data-test="paste-add">Add these</button></details>' + unmatched + '</div>' +
-        '<div><label class="dmh-label" for="dmh-imp-type">Type of change</label><select id="dmh-imp-type" data-test="change">' + types + '</select>' +
+        '<div>' + (crs.length ? '<label class="dmh-label" for="dmh-imp-cr">Or start from a CR</label><select id="dmh-imp-cr" data-test="from-cr"><option value="">Choose CR</option>' +
+          crs.map(function (c) { return '<option value="' + esc(c.key) + '"' + (c.key === s.cr ? ' selected' : '') + '>' + esc(c.key + (c.title ? ' · ' + c.title : '')) + '</option>'; }).join('') +
+          '</select>' + (s.cr ? '<p class="dmh-muted" data-test="cr-loaded">Start list loaded from <a class="dmh-link" href="' + ui.href('cr', s.cr) + '">' + esc(s.cr) + '</a></p>' : '') : '') +
+        '<label class="dmh-label" for="dmh-imp-type">Type of change</label><select id="dmh-imp-type" data-test="change">' + types + '</select>' +
         (s.change === 'type' ? '<label class="dmh-label" for="dmh-imp-new">New data type <span class="dmh-muted">(optional)</span></label>' +
           '<input id="dmh-imp-new" data-test="new-type" placeholder="e.g. DECIMAL(20,4)" value="' + esc(s.newType) + '">' +
           (s.newType && !model.parseType(s.newType) ? '<span class="dmh-err">Not a data type the hub knows</span>' : '') : '') +
@@ -193,6 +197,16 @@
       pick.addEventListener('change', function () {
         if (all.some(function (o) { return o.label === pick.value; })) { addPicked(); }
       });
+      var fc = main.querySelector('[data-test=from-cr]');
+      if (fc) {
+        fc.onchange = function () {
+          // US-19 AC-3: the CR's objects (listed, and from its mappings) become the start list.
+          var c = model.crOf(config(), fc.value);
+          s.cr = c ? c.key : '';
+          if (c) { s.keys = model.crObjectKeys(c, mappings()); s.unmatched = []; s.from = null; }
+          DMH.app.render();
+        };
+      }
       main.querySelector('[data-test=change]').onchange = function (e) { s.change = e.target.value; DMH.app.render(); };
       var nt = main.querySelector('[data-test=new-type]');
       if (nt) { nt.onchange = function () { s.newType = nt.value.trim(); DMH.app.render(); }; }
@@ -204,7 +218,7 @@
         var act = b.getAttribute('data-act');
         if (act === 'add') { addPicked(); }
         if (act === 'remove') { s.keys = s.keys.filter(function (k) { return k !== b.getAttribute('data-key'); }); DMH.app.render(); }
-        if (act === 'clear') { s.keys = []; s.unmatched = []; s.newType = ''; DMH.app.render(); }
+        if (act === 'clear') { s.keys = []; s.unmatched = []; s.newType = ''; s.cr = ''; DMH.app.render(); }
         if (act === 'paste') {
           s.unmatched = main.querySelector('[data-test=paste]').value.split(/\r?\n/).map(function (l) { return l.trim(); })
             .filter(function (l) { return l && !add(l); });
