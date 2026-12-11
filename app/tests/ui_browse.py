@@ -57,6 +57,8 @@ def _(app):
     total = app.page.query_selector("[data-row=DWA-COM-01-F05]")
     check(total.get_attribute("data-group") == "notMapped" and total.query_selector("[data-test=map-it]"), total.inner_text())
     check("Total" in total.inner_text(), "kind shown")
+    called = app.page.query_selector("[data-row=DWA-COM-01-F02]")
+    check(called.get_attribute("data-group") == "progress" and "In review" in called.inner_text(), called.inner_text())
 
 
 @test("US-25 AC-3 The Not mapped chip leaves only the unmapped fields")
