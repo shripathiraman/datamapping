@@ -8,6 +8,7 @@
  *   dmh-model.js
  *   dmh-import-model.js
  *   dmh-xlsx.js
+ *   dmh-jira.js
  *   dmh-store.js
  *   dmh-ui.js
  *   dmh-screen-tables.js
@@ -1937,10 +1938,16 @@
   model.historyWith = function (m, r, entry) {
     var h = (m.history || []).slice();
     var cur = m.version || 1;
-    if (model.isLive(m) && !h.some(function (x) { return x.version === cur; })) {
+    var rebuilt = model.historyContents(h);
+    var at = -1;
+    h.forEach(function (x, i) { if (x.version === cur) { at = i; } });
+    if (model.isLive(m) && at === -1) {
       h.push({ version: cur, approvedBy: m.approvedBy || '', approvedAt: m.approvedAt || '', submittedBy: m.submittedBy || '',
         submittedAt: m.submittedAt || '', content: model.snapshot(m), backfilled: true });
       h.sort(function (a, b) { return a.version - b.version; });
+    } else if (model.isLive(m) && !rebuilt[at]) {
+      // an entry written before 11 Dec 2026 (who and when only): add its content, the live record (Codex, PR 24)
+      h[at] = Object.assign({}, h[at], { content: model.snapshot(m), backfilled: true });
     }
     var base = Object.assign({}, m, { history: h });
     return h.concat([Object.assign(entry, model.versionStore(base, r))]);
@@ -1974,12 +1981,43 @@
       else if (i === 0) { v.summary = 'First version'; }
       else if (!prev) { v.summary = 'Approved'; }
       else {
-        var ch = model.diff(prev, v.content, master, configDoc).filter(function (d) { return d.changed; }).map(function (d) { return d.label; });
+        var ch = model.versionDiff(prev, v.content, master, configDoc).map(function (d) { return d.label; });
         v.summary = ch.length ? 'Changed ' + ch.join(', ') : 'Approved with no change to the content';
       }
       if (v.content) { prev = v.content; }
     });
     return list.reverse();
+  };
+
+  /**
+   * Every difference between two contents (US-27 AC-1): the rows of the
+   * review's diff, plus the parts it does not show (tags, Requested only,
+   * join targets, extraction jobs), so no change is missed (Codex, PR 24).
+   */
+  model.versionDiff = function (a, b, master, configDoc) {
+    var rows = model.diff(a, b, master, configDoc).filter(function (d) { return d.changed; })
+      .map(function (d) { return { label: d.label, before: d.current, after: d.proposed }; });
+    function jobName(id) { var j = model.get(configDoc, 'jobs', id); return j ? j.name : id; }
+    var extra = [
+      ['Tags', function (m) { return (m.tags || []).join(', '); }],
+      ['Requested only', function (m) { return m.requestedOnly ? 'Yes' : 'No'; }],
+      ['Join targets', function (m) {
+        return (m.app || []).filter(function (r) { return r.joinsTo && (r.joinsTo.table || r.joinsTo.column); }).map(function (r) {
+          return (model.refName(master, r.table, r.column) || r.table + '.' + r.column) + ' = ' +
+            (model.refName(master, r.joinsTo.table, r.joinsTo.column) || r.joinsTo.table + '.' + r.joinsTo.column);
+        }).join('; ');
+      }],
+      ['Extraction jobs', function (m) { return (m.ext || []).filter(filled).map(function (r) { return r.job ? jobName(r.job) : '(no job)'; }).join('; '); }]
+    ];
+    extra.forEach(function (p) {
+      var x = p[1](a), y = p[1](b);
+      if (x !== y) { rows.push({ label: p[0], before: x, after: y }); }
+    });
+    var shown = model.snapshot(a), next = model.snapshot(b);
+    if (!rows.length && JSON.stringify(shown) !== JSON.stringify(next)) {
+      rows.push({ label: 'Other details', before: 'as before', after: 'changed' });   // never "the same" when it is not
+    }
+    return rows;
   };
 
   /**
@@ -1991,8 +2029,7 @@
     var lo = Math.min(a, b), hi = Math.max(a, b);
     var x = vs.filter(function (v) { return v.version === lo; })[0], y = vs.filter(function (v) { return v.version === hi; })[0];
     if (!x || !y || !x.content || !y.content) { return null; }
-    return model.diff(x.content, y.content, master, configDoc).filter(function (d) { return d.changed; })
-      .map(function (d) { return { label: d.label, before: d.current, after: d.proposed }; });
+    return model.versionDiff(x.content, y.content, master, configDoc);
   };
 
   /* ------------------------------------------------------------------ */
@@ -3192,6 +3229,172 @@
     module.exports = X;
   }
 })(typeof window !== 'undefined' ? window : globalThis);
+
+/* ==================== dmh-jira.js ==================== */
+
+/*
+ * dmh-jira.js — Data Mapping Hub · CR lookup in Jira (FR-36; US-22 AC-5)
+ *
+ * Jira is read through Confluence's own link to Jira, the same route as the
+ * Sprint Capacity Planner on this Confluence: Confluence lists its linked
+ * Jira servers, and each call goes through the link proxy signed in as the
+ * person using the page. No API token and no link ID are stored.
+ *   GET <ctx>/rest/jiraanywhere/1.0/servers                  linked Jira servers
+ *   GET <ctx>/plugins/servlet/applinks/proxy?appId=<id>&path=<Jira REST path>
+ * Read-only: nothing in this file writes to Jira. When there is no link, or
+ * the key is not found, the CR is saved as typed (FR-36).
+ *
+ * Optional setting in the macro body (dmh-macro.html):
+ *   DMH.settings.jiraServer  "" = the Jira this Confluence links to by default,
+ *                            or the name, address or link id of another linked Jira
+ */
+(function (DMH) {
+  'use strict';
+
+  /** "https://jira.x///" -> "https://jira.x". A loop, not a regex (ReDoS rule). */
+  function trimSlashes(s) {
+    var end = s.length;
+    while (end > 0 && s.charAt(end - 1) === '/') { end -= 1; }
+    return s.slice(0, end);
+  }
+
+  var jira = DMH.jira = {};
+
+  function settings() { return DMH.settings || {}; }
+
+  function contextPath() {
+    var m = document.querySelector('meta[name="ajs-context-path"]');
+    return m ? m.getAttribute('content') || '' : '';
+  }
+
+  /** The linked Jira server in use: { id, name, url, authUrl }, once resolved. */
+  jira.server = null;
+
+  /* The proxy accepts either a relative path or Jira's full URL, depending on
+     the Confluence version; remember the form that worked. */
+  var absolutePath = false;
+
+  /** Only http(s) addresses are used as links. */
+  function safeUrl(u) {
+    return /^https?:\/\//i.test(String(u || '')) ? String(u) : '';
+  }
+
+  /** Link to an issue in Jira. */
+  jira.browseUrl = function (key) {
+    var base = jira.server && safeUrl(jira.server.url);
+    return base ? trimSlashes(base) + '/browse/' + encodeURIComponent(key) : '';
+  };
+
+  /**
+   * Error raised by every call. kind is one of: notSignedIn, noLink,
+   * proxyBlocked, notAuthorised (authUrl may be set), noPermission, notFound,
+   * unreachable, http.
+   */
+  function JiraError(kind, message, extra) {
+    this.name = 'JiraError';
+    this.kind = kind;
+    this.message = message;
+    this.status = extra && extra.status;
+    this.authUrl = extra && extra.authUrl;
+  }
+  JiraError.prototype = Object.create(Error.prototype);
+  jira.JiraError = JiraError;
+
+  /** One HTTP GET; the body is parsed when it is JSON. */
+  function raw(url) {
+    return fetch(url, { credentials: 'same-origin', cache: 'no-store', headers: { 'Accept': 'application/json' } }).then(function (res) {
+      return res.text().then(function (text) {
+        var body = text;
+        var isJson = false;
+        try { body = JSON.parse(text); isJson = true; } catch (e) { /* not JSON */ }
+        return { res: res, body: body, isJson: isJson };
+      });
+    }, function (e) {
+      throw new JiraError('unreachable', 'Confluence could not be reached (' + (e && e.message || e) + ')');
+    });
+  }
+
+  /** settings.jiraServer if set, else the Jira this Confluence links to by default. */
+  jira.resolveServer = function () {
+    if (jira.server) { return Promise.resolve(jira.server); }
+    return raw(contextPath() + '/rest/jiraanywhere/1.0/servers').then(function (r) {
+      if (r.res.status === 401) { throw new JiraError('notSignedIn', 'You are not signed in to Confluence'); }
+      if (!r.res.ok || !r.isJson) {
+        throw new JiraError('noLink', 'Confluence did not list its Jira links (HTTP ' + r.res.status + ')', { status: r.res.status });
+      }
+      var list = Array.isArray(r.body) ? r.body : (r.body && r.body.servers) || [];
+      if (!list.length) { throw new JiraError('noLink', 'This Confluence is not linked to any Jira'); }
+      var want = trimSlashes(String(settings().jiraServer || '').trim().toLowerCase());
+      var hit = null;
+      if (want) {
+        hit = list.filter(function (x) {
+          return [x.id, x.name, x.url].some(function (v) { return trimSlashes(String(v || '').toLowerCase()) === want; });
+        })[0];
+        if (!hit) { throw new JiraError('noLink', 'No Jira link called "' + settings().jiraServer + '" (jiraServer in the macro)'); }
+      } else {
+        hit = list.filter(function (x) { return x.selected || x.primary; })[0] || list[0];
+      }
+      jira.server = { id: String(hit.id), name: hit.name || 'Jira', url: trimSlashes(String(hit.url || '')), authUrl: safeUrl(hit.authUrl) };
+      return jira.server;
+    });
+  };
+
+  function readAuthUrl(r) {
+    var h = r.res.headers.get('WWW-Authenticate') || '';
+    var m = /oauth_authori[sz]ation_uri="([^"]+)"/i.exec(h);
+    var b = r.body && typeof r.body === 'object' ? r.body : {};
+    return safeUrl(m ? m[1] : b.authorisationURI || b.authorizationUri || b.authUrl || (jira.server && jira.server.authUrl)) || null;
+  }
+
+  /** GET a Jira REST path (e.g. "/rest/api/2/myself") through Confluence's link proxy. */
+  jira.get = function (path) {
+    return jira.resolveServer().then(function (srv) {
+      function viaProxy(p) {
+        return contextPath() + '/plugins/servlet/applinks/proxy?appId=' + encodeURIComponent(srv.id) + '&path=' + encodeURIComponent(p);
+      }
+      return raw(viaProxy(absolutePath ? srv.url + path : path)).then(function (r) {
+        if (!r.isJson && r.res.status !== 401 && srv.url) {
+          return raw(viaProxy(absolutePath ? path : srv.url + path)).then(function (r2) {
+            if (r2.isJson || r2.res.status === 401) { absolutePath = !absolutePath; return r2; }
+            return r;
+          });
+        }
+        return r;
+      });
+    }).then(function (r) {
+      var st = r.res.status;
+      if (st === 401) { throw new JiraError('notAuthorised', 'Jira needs you to allow Confluence to use your Jira account', { status: 401, authUrl: readAuthUrl(r) }); }
+      if (st === 403 && !r.isJson) { throw new JiraError('proxyBlocked', 'Confluence refused to pass the call to Jira (HTTP 403)', { status: 403 }); }
+      if (st >= 500 || (!r.isJson && st !== 404)) { throw new JiraError('unreachable', 'Jira did not answer through Confluence (HTTP ' + st + ')', { status: st }); }
+      if (st === 403) { throw new JiraError('noPermission', 'Permission denied', { status: 403 }); }
+      if (st === 404) { throw new JiraError('notFound', 'Not found', { status: 404 }); }
+      if (!r.res.ok) {
+        var b = r.body || {};
+        throw new JiraError('http', (b.errorMessages && b.errorMessages.join(' ')) || 'Jira answered HTTP ' + st, { status: st });
+      }
+      return r.body;
+    });
+  };
+
+  /**
+   * Look up a CR key (FR-36). Always resolves, never rejects:
+   *   { found: true, key, title, status, link }
+   *   { found: false, kind, note, authUrl }   the CR is saved as typed
+   */
+  jira.lookupCr = function (key) {
+    return jira.get('/rest/api/2/issue/' + encodeURIComponent(key) + '?fields=summary,status').then(function (issue) {
+      var f = (issue && issue.fields) || {};
+      return { found: true, key: issue.key || key, title: f.summary || '', status: f.status ? f.status.name : '', link: jira.browseUrl(issue.key || key) };
+    }, function (e) {
+      var kind = e && e.kind || 'unreachable';
+      var note = kind === 'notFound' || kind === 'noPermission' ? key + ' was not found in Jira, or you cannot see it. It is saved as typed.'
+        : kind === 'noLink' ? 'This Confluence is not linked to Jira, so the title cannot be looked up. The CR is saved as typed.'
+        : kind === 'notAuthorised' ? 'Jira needs you to allow Confluence to use your Jira account. Until then the CR is saved as typed.'
+        : 'Jira could not be reached (' + (e && e.message || 'no answer') + '). The CR is saved as typed.';
+      return { found: false, kind: kind, note: note, authUrl: e && e.authUrl || null };
+    });
+  };
+}(window.DMH = window.DMH || {}));
 
 /* ==================== dmh-store.js ==================== */
 
@@ -6288,7 +6491,42 @@
     return { keys: keys, unmatched: unmatched };
   }
 
+  /* ---- CR title from Jira (FR-36; US-22 AC-5) ---- */
+
+  var jiraResult = null;   // the last lookup of the open dialog: { key, status: found | notFound | unavailable }
+
+  /** Look the typed key up in Jira; fill title and link unless typed by hand. Never blocks saving. */
+  function lookup(dlg) {
+    var f = dlg.querySelector('form');
+    var note = dlg.querySelector('[data-test=jira-note]');
+    var key = String(f.key.value || '').trim().toUpperCase();
+    if (!key || !DMH.jira) { return; }
+    note.textContent = 'Looking up ' + key + ' in Jira…';
+    note.className = 'dmh-hint';
+    DMH.jira.lookupCr(key).then(function (res) {
+      if (String(f.key.value || '').trim().toUpperCase() !== key) { return; }   // the key changed meanwhile
+      if (res.found) {
+        if (!f.title.value.trim() || f.title.dataset.auto) { f.title.value = res.title; f.title.dataset.auto = '1'; }
+        if (res.link && (!f.link.value.trim() || f.link.dataset.auto)) { f.link.value = res.link; f.link.dataset.auto = '1'; }
+        note.textContent = 'Found in Jira: ' + res.title + (res.status ? ' · ' + res.status : '');
+        note.className = 'dmh-hint dmh-ok-text';
+        jiraResult = { key: key, status: 'found' };
+      } else {
+        note.textContent = res.note;
+        note.className = 'dmh-hint dmh-warn-text';
+        if (res.authUrl) {
+          var a = document.createElement('a');
+          a.href = res.authUrl; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = ' Allow access';
+          a.setAttribute('data-test', 'jira-allow');
+          note.appendChild(a);
+        }
+        jiraResult = { key: key, status: res.kind === 'notFound' || res.kind === 'noPermission' ? 'notFound' : 'unavailable' };
+      }
+    });
+  }
+
   function editCr(c, releaseId) {
+    jiraResult = null;
     var isNew = !c;
     c = c || { release: releaseId || '' };
     var planned = model.releases(config()).filter(function (r) { return r.status !== 'Live' || r.id === c.release; });
@@ -6299,6 +6537,8 @@
     ui.modal(isNew ? 'Add a CR' : 'Edit ' + c.key, '<form class="dmh-form" novalidate>' +
       ui.row('CR key *', 'key', '<input name="key" value="' + esc(c.key || '') + '" placeholder="CR-2481" autocomplete="off"' + (isNew ? '' : ' readonly') + '>',
         isNew ? 'As in Jira. The hub never writes to Jira.' : 'The key cannot change: mappings refer to it.') +
+      '<div class="dmh-jira-row"><button type="button" class="dmh-btn" data-act="jira-lookup" data-test="jira-lookup">Look up in Jira</button>' +
+        '<span class="dmh-hint" data-test="jira-note" aria-live="polite"></span></div>' +
       ui.row('Title', 'title', '<input name="title" value="' + esc(c.title || '') + '" autocomplete="off">') +
       ui.row('Release *', 'release', '<select name="release"' + (locked ? ' disabled' : '') + '><option value="">Choose release</option>' + planned.map(function (r) {
         return '<option value="' + esc(r.id) + '"' + (r.id === c.release ? ' selected' : '') + '>' + esc(r.name + ' · ' + day(r.goLive)) + '</option>';
@@ -6309,6 +6549,7 @@
       '</form>', [
       { label: isNew ? 'Add CR' : 'Save', act: 'ok', primary: true }, { label: 'Cancel', act: 'cancel' }
     ], function (act, dlg) {
+      if (act === 'jira-lookup') { lookup(dlg); return false; }
       if (act !== 'ok') { return true; }
       var f = dlg.querySelector('form');
       var n = model.clone(c);
@@ -6317,6 +6558,7 @@
       n.title = f.title.value.trim();
       n.release = locked ? c.release : f.release.value;
       n.link = f.link.value.trim();
+      if (jiraResult && jiraResult.key === n.key) { n.jira = { status: jiraResult.status, at: new Date().toISOString() }; }
       var objs = readObjects(f.objects.value);
       n.objects = objs.keys;
       var e = model.checkCr(config(), n, isNew);
@@ -6325,6 +6567,12 @@
       if (!ui.showErrors(f, e)) { return false; }
       return ui.save('config', [ui.put('crs', n, isNew ? null : c)], isNew ? n.key + ' added' : n.key + ' saved');
     });
+    var dlg = document.querySelector('dialog[open]');
+    var form = dlg && dlg.querySelector('form');
+    if (form) {
+      if (isNew) { form.key.addEventListener('change', function () { lookup(dlg); }); }
+      ['title', 'link'].forEach(function (n) { form[n].addEventListener('input', function () { delete form[n].dataset.auto; }); });
+    }
   }
 
   /* ---- Go live (US-22 AC-3, AC-4) ---- */
@@ -6456,7 +6704,8 @@
       main.innerHTML = '<div class="dmh-card dmh-maphead" data-test="cr-head"><div>' +
         '<div class="dmh-eyebrow"><a class="dmh-link" href="' + ui.href('releases') + '">Releases &amp; CRs</a> · ' + esc(r ? r.name + ' (' + (r.status === 'Live' ? 'Live' : 'Planned') + ')' : 'no release') + '</div>' +
         '<h1><span class="dmh-mono">' + esc(c.key) + '</span> ' + esc(c.title || '') + '</h1>' +
-        (c.link ? '<p><a class="dmh-link" href="' + esc(c.link) + '" target="_blank" rel="noopener noreferrer" data-test="jira-link">Open in Jira</a></p>' : '') + '</div>' +
+        (/^https?:\/\//i.test(c.link || '') ? '<p><a class="dmh-link" href="' + esc(c.link) + '" target="_blank" rel="noopener noreferrer" data-test="jira-link">Open in Jira</a></p>' : '') +
+        (c.jira && c.jira.status === 'notFound' ? '<p class="dmh-warn-text" data-test="jira-not-found">Not found in Jira when it was added (' + esc(ui.when(c.jira.at)) + '): saved as typed.</p>' : '') + '</div>' +
         '<div class="dmh-head-actions">' + (manage ? '<button type="button" class="dmh-btn" data-act="edit" data-write data-test="edit-cr">Edit</button>' +
           (r && r.status !== 'Live' ? '<button type="button" class="dmh-btn dmh-danger" data-act="delete" data-write data-test="delete-cr">Delete</button>' : '') : '') +
         (keys.length ? '<button type="button" class="dmh-btn" data-act="impact" data-test="cr-impact">Impact analysis for this CR</button>' : '') + '</div></div>' +

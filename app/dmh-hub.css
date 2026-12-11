@@ -358,3 +358,7 @@
 #dmh-root .dmh-compare select { height: 32px; padding: 0 6px; border: 1px solid var(--dmh-line); border-radius: 6px; font: inherit; }
 #dmh-root .dmh-diff td.dmh-old { color: var(--dmh-muted); text-decoration: line-through; }
 #dmh-root .dmh-diff td.dmh-new { background: var(--dmh-warn-bg); font-weight: 600; }
+
+/* CR lookup in Jira (FR-36) */
+#dmh-root .dmh-jira-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: -4px 0 12px; }
+#dmh-root .dmh-ok-text { color: var(--dmh-ok); }

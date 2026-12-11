@@ -1907,10 +1907,16 @@
   model.historyWith = function (m, r, entry) {
     var h = (m.history || []).slice();
     var cur = m.version || 1;
-    if (model.isLive(m) && !h.some(function (x) { return x.version === cur; })) {
+    var rebuilt = model.historyContents(h);
+    var at = -1;
+    h.forEach(function (x, i) { if (x.version === cur) { at = i; } });
+    if (model.isLive(m) && at === -1) {
       h.push({ version: cur, approvedBy: m.approvedBy || '', approvedAt: m.approvedAt || '', submittedBy: m.submittedBy || '',
         submittedAt: m.submittedAt || '', content: model.snapshot(m), backfilled: true });
       h.sort(function (a, b) { return a.version - b.version; });
+    } else if (model.isLive(m) && !rebuilt[at]) {
+      // an entry written before 11 Dec 2026 (who and when only): add its content, the live record (Codex, PR 24)
+      h[at] = Object.assign({}, h[at], { content: model.snapshot(m), backfilled: true });
     }
     var base = Object.assign({}, m, { history: h });
     return h.concat([Object.assign(entry, model.versionStore(base, r))]);
@@ -1944,12 +1950,43 @@
       else if (i === 0) { v.summary = 'First version'; }
       else if (!prev) { v.summary = 'Approved'; }
       else {
-        var ch = model.diff(prev, v.content, master, configDoc).filter(function (d) { return d.changed; }).map(function (d) { return d.label; });
+        var ch = model.versionDiff(prev, v.content, master, configDoc).map(function (d) { return d.label; });
         v.summary = ch.length ? 'Changed ' + ch.join(', ') : 'Approved with no change to the content';
       }
       if (v.content) { prev = v.content; }
     });
     return list.reverse();
+  };
+
+  /**
+   * Every difference between two contents (US-27 AC-1): the rows of the
+   * review's diff, plus the parts it does not show (tags, Requested only,
+   * join targets, extraction jobs), so no change is missed (Codex, PR 24).
+   */
+  model.versionDiff = function (a, b, master, configDoc) {
+    var rows = model.diff(a, b, master, configDoc).filter(function (d) { return d.changed; })
+      .map(function (d) { return { label: d.label, before: d.current, after: d.proposed }; });
+    function jobName(id) { var j = model.get(configDoc, 'jobs', id); return j ? j.name : id; }
+    var extra = [
+      ['Tags', function (m) { return (m.tags || []).join(', '); }],
+      ['Requested only', function (m) { return m.requestedOnly ? 'Yes' : 'No'; }],
+      ['Join targets', function (m) {
+        return (m.app || []).filter(function (r) { return r.joinsTo && (r.joinsTo.table || r.joinsTo.column); }).map(function (r) {
+          return (model.refName(master, r.table, r.column) || r.table + '.' + r.column) + ' = ' +
+            (model.refName(master, r.joinsTo.table, r.joinsTo.column) || r.joinsTo.table + '.' + r.joinsTo.column);
+        }).join('; ');
+      }],
+      ['Extraction jobs', function (m) { return (m.ext || []).filter(filled).map(function (r) { return r.job ? jobName(r.job) : '(no job)'; }).join('; '); }]
+    ];
+    extra.forEach(function (p) {
+      var x = p[1](a), y = p[1](b);
+      if (x !== y) { rows.push({ label: p[0], before: x, after: y }); }
+    });
+    var shown = model.snapshot(a), next = model.snapshot(b);
+    if (!rows.length && JSON.stringify(shown) !== JSON.stringify(next)) {
+      rows.push({ label: 'Other details', before: 'as before', after: 'changed' });   // never "the same" when it is not
+    }
+    return rows;
   };
 
   /**
@@ -1961,8 +1998,7 @@
     var lo = Math.min(a, b), hi = Math.max(a, b);
     var x = vs.filter(function (v) { return v.version === lo; })[0], y = vs.filter(function (v) { return v.version === hi; })[0];
     if (!x || !y || !x.content || !y.content) { return null; }
-    return model.diff(x.content, y.content, master, configDoc).filter(function (d) { return d.changed; })
-      .map(function (d) { return { label: d.label, before: d.current, after: d.proposed }; });
+    return model.versionDiff(x.content, y.content, master, configDoc);
   };
 
   /* ------------------------------------------------------------------ */

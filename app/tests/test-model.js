@@ -1045,6 +1045,25 @@ test('US-27 AC-3 Kept: approving and verifying only add versions, never remove o
   eq([m.history.length, m.history.slice(0, before)], [before + 1, v.m.history]);
 });
 
+test('US-27 Codex PR 24: an old who-and-when entry for the live version gets its content at the next change', function () {
+  var f = dashFixture();
+  var m = f.maps.collections.mappings[0];
+  m.version = 2; m.history = [{ version: 1, approvedBy: 'X', approvedAt: 'a' }, { version: 2, approvedBy: 'X', approvedAt: 'b' }];
+  var r = approveChange(m, { description: 'new' }, 'A. Rossi', '2026-12-04T09:00:00.000Z');
+  eq(r.history.map(function (h) { return h.version; }), [1, 2, 3]);
+  eq(model.compareVersions(r, 2, 3, f.master, f.cfg).map(function (d) { return d.label; }), ['Description']);
+  eq(model.compareVersions(r, 1, 3, f.master, f.cfg), null, 'v1 kept nothing');
+});
+
+test('US-27 Codex PR 24: compare shows tags, Requested only, join targets and jobs too', function () {
+  var f = dashFixture();
+  var a = model.snapshot(f.maps.collections.mappings[0]);
+  var b = model.clone(a);
+  b.tags = ['pilot']; b.requestedOnly = true; b.ext[0].job = 'J9';
+  eq(model.versionDiff(a, b, f.master, f.cfg).map(function (d) { return [d.label, d.before, d.after]; }),
+    [['Tags', '', 'pilot'], ['Requested only', 'No', 'Yes'], ['Extraction jobs', 'J2', 'J9']]);
+});
+
 test('US-26 AC-4 Activity names: the name at the time, not a pending rename; submissions stay after approval', function () {
   var v = versioned();
   var m = model.withPending(v.m, Object.assign(model.snapshot(v.m), { field: 'Renamed', workflow: 'review', submittedBy: 'A. Rossi', submittedAt: '2026-12-05T09:00:00.000Z' }));
