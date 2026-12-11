@@ -208,6 +208,7 @@ The [Data model](https://claude.ai/artifact/NayNNDGvv87BfRPewcUgme#artboard-Data
 #### Browse all fields (screen 6) and coverage
 
 - FR-32: A source switch (Portal screens, Application A screens, Application DB, DWH, Extraction) shows the menu tree or table list on the left with "n fields · m not mapped" per item, and on the right every field or column of the chosen screen or table with "Used as", status, and its mapping, or a **Map it** button that opens the wizard with that field filled in. Status filter chips include **Not mapped** and **Technical**. Each screen or table shows "% of fields traced end to end". The list exports to Excel.
+- FR-32a: A column in the table register can be marked **Technical** (like a Technical screen field): Browse fields lists it but it is not counted in "n columns · m not mapped" or in "% traced end to end". A field or column counts as mapped when any mapping uses it, whatever its status; it counts as traced end to end only when a mapping that uses it is Complete. Map it on a column opens the wizard with that column filled in (step 2 for Application DB and DWH, step 3 for Extraction). The Excel export of the list comes with US-06. (11 Dec 2026)
 - FR-33: The **coverage dashboard** shows, for the current release: mappings recorded (with change this month), portal fields traced as a share of the portal field inventory, fields not mapped at all, mappings with gaps, needs re-check, draft or in review (and how many wait for the current user). Coverage by domain is a stacked bar (Complete, Has gaps, Needs re-check, Draft / review); clicking a domain lists its open gaps. A table lists portal screens with "columns traced back n of m". Recent activity lists the last 10 changes. Technical fields are not counted.
 
 #### Status, releases and my work
@@ -482,4 +483,5 @@ Durations are estimates for one developer plus a BA; they become dates at kick-o
 | 0.4 | 2026-12-09 | Shripathi Raman R | FR-27a: a change to an approved mapping waits as a pending copy beside the live version, one open change per mapping |
 | 0.5 | 2026-12-10 | Shripathi Raman R | FR-31a: import batches live in the file they change; CSV import first, .xlsx templates and upload next |
 | 0.6 | 2026-12-10 | Shripathi Raman R | FR-29a: .xlsx templates and upload, read and written by the hub's own code (no library); only .xlsx and .csv, not .xls |
+| 0.7 | 2026-12-11 | Shripathi Raman R | FR-32a: a column can be marked Technical in the table register; Browse fields built, its Excel export comes with US-06 |
 | 0.1 | 2026-12-08 | Shripathi Raman R | Initial draft from the design canvas and the design discussion of 23 Nov to 1 Dec 2026; adds My work and Releases & CRs (agreed in principle 1 Dec), Admin settings, record-level merge on save |

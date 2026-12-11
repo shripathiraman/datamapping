@@ -49,6 +49,13 @@
     };
     if (rec && m.workflow === 'returned') { state.wiz.step = 5; }
     if (state.openStep && state.openStep.id === route.id) { state.wiz.step = state.openStep.step; state.openStep = null; }
+    // "Map it" on the Browse screen (FR-32): a new mapping with the field or column filled in
+    if (route.id === 'new' && state.prefill) {
+      state.wiz.m = state.prefill.m;
+      state.wiz.step = state.wiz.reached = state.prefill.step;
+      state.wiz.dirty = true;
+      state.prefill = null;
+    }
   }
 
   /** Set a value by its form name, e.g. "app.1.joinsTo.table". */

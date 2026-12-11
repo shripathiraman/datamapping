@@ -1303,6 +1303,128 @@
   };
 
   /* Node export for the automated tests. */
+  /* ------------------------------------------------------------------ */
+  /* Browse every field and find what is not mapped (FR-32; US-25)        */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * The sources of the Browse screen: the screens of each application (portals
+   * first, as FR-32 lists them), then the three database layers.
+   */
+  model.browseSources = function (configDoc) {
+    var apps = model.apps(configDoc);
+    var ordered = apps.filter(function (a) { return a.role === 'portal'; }).concat(apps.filter(function (a) { return a.role !== 'portal'; }));
+    return ordered.map(function (a) { return { id: 'app:' + a.id, kind: 'screens', app: a.id, label: a.name + ' screens' }; })
+      .concat(model.LAYERS.map(function (l) { return { id: 'layer:' + l.id, kind: 'tables', layer: l.id, label: l.label }; }));
+  };
+
+  /** Mappings by screen field and by table column, built once per data version. */
+  model.browseIndex = function (mapDoc, master) {
+    var byField = {}, byColumn = {};
+    function add(map, key, m) {
+      map[key] = map[key] || [];
+      if (map[key].indexOf(m) === -1) { map[key].push(m); }
+    }
+    model.list(mapDoc, 'mappings').forEach(function (m) {
+      [].concat(m.appFields || [], m.portalFields || []).forEach(function (f) { add(byField, f, m); });
+      refs(m).forEach(function (r) {
+        if (r.table && r.column) { add(byColumn, r.table + '|' + r.column, m); }
+        if (r.joinsTo && r.joinsTo.table && r.joinsTo.column) { add(byColumn, r.joinsTo.table + '|' + r.joinsTo.column, m); }
+      });
+    });
+    return { byField: byField, byColumn: byColumn, master: master };
+  };
+
+  var STATUS_RANK = { Complete: 5, Gap: 4, 'In review': 3, Returned: 2, Draft: 2, Requested: 1 };
+  var BROWSE_GROUP = { Complete: 'complete', Gap: 'gap', 'In review': 'progress', Returned: 'progress', Draft: 'progress', Requested: 'progress' };
+
+  /** Browse status chips (FR-32): Not mapped and Technical among them. */
+  model.BROWSE_CHIPS = [
+    { id: 'all', label: 'All' }, { id: 'complete', label: 'Traced end to end' }, { id: 'gap', label: 'Has gaps' },
+    { id: 'progress', label: 'Draft or in review' }, { id: 'notMapped', label: 'Not mapped' }, { id: 'technical', label: 'Technical' }
+  ];
+
+  /** One browse row: the mappings that use it and the status they give it. */
+  function browseRow(base, list, technical, master) {
+    var maps = (list || []).map(function (m) { return { id: m.id, field: m.field, status: model.status(m, master) }; })
+      .sort(function (a, b) { return (STATUS_RANK[b.status] || 0) - (STATUS_RANK[a.status] || 0); });
+    base.mappings = maps;
+    base.group = technical ? 'technical' : !maps.length ? 'notMapped' : BROWSE_GROUP[maps[0].status] || 'progress';
+    return base;
+  }
+
+  function browseCounts(rows) {
+    var c = { all: rows.length, complete: 0, gap: 0, progress: 0, notMapped: 0, technical: 0 };
+    rows.forEach(function (r) { c[r.group] += 1; });
+    var counted = c.all - c.technical;
+    c.counted = counted;
+    c.tracedPct = counted ? Math.round(100 * c.complete / counted) : 0;
+    return c;
+  }
+
+  /** The rows of one screen or table: every field or column with its status (FR-32). */
+  model.browseRows = function (index, master, source, itemId) {
+    if (source.kind === 'screens') {
+      return model.fieldsOf(master, itemId).map(function (f) {
+        return browseRow({ id: f.id, name: f.label, position: f.position, kind: f.kind, usedAs: f.kind }, index.byField[f.id], f.kind === 'Technical', master);
+      });
+    }
+    var t = model.get(master, 'tables', itemId);
+    return ((t && t.columns) || []).filter(function (c) { return !c.retired; }).map(function (c) {
+      var list = index.byColumn[t.id + '|' + c.id];
+      var used = [];
+      (list || []).forEach(function (m) {
+        refs(m).forEach(function (r) {
+          var u = r.table === t.id && r.column === c.id ? (r.usedAs || (t.layer === 'APP_DB' ? 'Value shown' : '')) :
+            r.joinsTo && r.joinsTo.table === t.id && r.joinsTo.column === c.id ? 'Join key' : '';
+          if (u && used.indexOf(u) === -1) { used.push(u); }
+        });
+      });
+      return browseRow({ id: c.id, name: c.name, type: c.type, key: !!c.key, usedAs: used.join(', ') }, list, !!c.technical, master);
+    });
+  };
+
+  /** Counts of a list of rows: per chip, and "% traced end to end" (Technical not counted). */
+  model.browseCounts = browseCounts;
+
+  /**
+   * The left list of the Browse screen: the screens of an application (sorted by
+   * menu path) or the live tables of a layer, each with "n fields · m not mapped"
+   * and the share traced end to end.
+   */
+  model.browseItems = function (index, master, source) {
+    var items = source.kind === 'screens'
+      ? model.list(master, 'screens').filter(function (x) { return x.app === source.app; }).map(function (x) {
+        return { id: x.id, name: x.name, path: x.navPath || [] };
+      })
+      : model.list(master, 'tables').filter(function (t) { return t.layer === source.layer && !t.retired; }).map(function (t) {
+        return { id: t.id, name: model.tableName(t), path: [] };
+      });
+    items.forEach(function (it) { it.counts = browseCounts(model.browseRows(index, master, source, it.id)); });
+    return items.sort(function (a, b) {
+      var x = a.path.concat(a.name).join(' › ').toLowerCase(), y = b.path.concat(b.name).join(' › ').toLowerCase();
+      return x < y ? -1 : x > y ? 1 : 0;
+    });
+  };
+
+  /**
+   * The wizard's working copy for "Map it" (FR-32): a new mapping with the
+   * chosen screen field or column already filled, and the step to open.
+   */
+  model.prefillMapping = function (master, source, itemId, rowId) {
+    var m = model.newMapping();
+    if (source.kind === 'screens') {
+      var f = model.get(master, 'screenFields', rowId);
+      var scr = f ? model.get(master, 'screens', f.screen) : null;
+      m.screens = [{ app: scr ? scr.app : source.app, screen: itemId, field: rowId }];
+      return { m: m, step: 4 };
+    }
+    if (source.layer === 'APP_DB') { m.app[0].table = itemId; m.app[0].column = rowId; return { m: m, step: 2 }; }
+    if (source.layer === 'DWH') { m.dwh[0].table = itemId; m.dwh[0].column = rowId; return { m: m, step: 2 }; }
+    m.ext[0].table = itemId; m.ext[0].column = rowId;
+    return { m: m, step: 3 };
+  };
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = model;
   }

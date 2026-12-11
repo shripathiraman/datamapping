@@ -36,6 +36,7 @@ SOURCES = [
     "dmh-screen-wizard.js",
     "dmh-screen-mywork.js",
     "dmh-screen-search.js",
+    "dmh-screen-browse.js",
     "dmh-screen-mapping.js",
     "dmh-screen-review.js",
     "dmh-screen-impact.js",

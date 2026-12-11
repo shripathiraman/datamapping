@@ -42,6 +42,7 @@
       ui.row('Data type *', 'type', '<input name="type" value="' + esc(c.type || '') + '" autocomplete="off">', 'e.g. DECIMAL(18,2), VARCHAR(50), DATE') +
       '<label class="dmh-check"><input type="checkbox" name="key"' + (c.key ? ' checked' : '') + '> Key column</label>' +
       '<label class="dmh-check"><input type="checkbox" name="nullable"' + (c.nullable !== false ? ' checked' : '') + '> Nullable</label>' +
+      '<label class="dmh-check"><input type="checkbox" name="technical"' + (c.technical ? ' checked' : '') + '> Technical (listed in Browse fields, not counted in coverage)</label>' +
       '<p class="dmh-err" data-err="_form"></p></form>';
   }
 
@@ -51,6 +52,7 @@
     o.type = model.parseType(form.type.value) ? model.parseType(form.type.value).text : form.type.value.trim();
     o.key = form.key.checked;
     o.nullable = form.nullable.checked;
+    o.technical = form.technical.checked;
     return o;
   }
 
@@ -199,7 +201,7 @@
         var cols = (sel.columns || []).map(function (c) {
           var used = model.mappingsUsingColumn(mappings(), sel.id, c.id);
           return '<tr data-col="' + esc(c.id) + '"' + (c.retired ? ' class="dmh-retired"' : '') + '><td class="dmh-mono">' + esc(c.name) + '</td>' +
-            '<td class="dmh-mono">' + esc(c.type) + '</td><td>' + (c.key ? 'Key' : '') + '</td><td>' + (c.nullable === false ? 'No' : 'Yes') + '</td>' +
+            '<td class="dmh-mono">' + esc(c.type) + '</td><td>' + (c.key ? 'Key' : '') + (c.technical ? (c.key ? ', ' : '') + 'Technical' : '') + '</td><td>' + (c.nullable === false ? 'No' : 'Yes') + '</td>' +
             '<td>' + usedBy(used) + '</td><td>' + (c.retired ? '<span class="dmh-badge dmh-badge-bad">Retired</span>' : '<span class="dmh-badge">Active</span>') + '</td>' +
             '<td class="dmh-actions">' + (admin ? '<button type="button" class="dmh-link" data-act="edit-col" data-write>Edit</button>' +
               (c.retired ? '<button type="button" class="dmh-link" data-act="restore-col" data-write>Restore</button>'

@@ -303,3 +303,7 @@
 #dmh-root .dmh-btn-sm { padding: 2px 8px; font-size: 12px; margin-left: 6px; }
 #dmh-root .dmh-batchitems li { padding: 6px 0; border-bottom: 1px solid var(--dmh-line); }
 @media (max-width: 1100px) { #dmh-root .dmh-impkinds { grid-template-columns: 1fr; } }
+
+/* Browse fields (FR-32; US-25) */
+#dmh-root .dmh-badge-muted { background: #f1f3f6; color: #6b7280; }
+#dmh-root .dmh-tabs.dmh-wrap { flex-wrap: wrap; margin-bottom: 12px; }
