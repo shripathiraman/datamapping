@@ -854,7 +854,8 @@
     r.approvedBy = user;
     r.approvedAt = now;
     if (release) { r.verifiedRelease = release; }
-    r.history = (m.history || []).concat([{ version: r.version, approvedBy: user, approvedAt: now, submittedBy: w.submittedBy || '' }]);
+    r.history = model.historyWith(m, r, { version: r.version, approvedBy: user, approvedAt: now, submittedBy: w.submittedBy || '',
+      submittedAt: w.submittedAt || '' });
     return r;
   };
 
@@ -1140,7 +1141,7 @@
     r.verifiedRelease = releaseName;
     r.verifiedAt = now;
     r.verifiedBy = user;
-    r.history = (m.history || []).concat([{ version: r.version, verifiedFor: releaseName, verifiedBy: user, verifiedAt: now }]);
+    r.history = model.historyWith(m, r, { version: r.version, verifiedFor: releaseName, verifiedBy: user, verifiedAt: now });
     return r;
   };
 
@@ -1880,6 +1881,121 @@
   };
 
   /* ------------------------------------------------------------------ */
+  /* Versions: history and compare (FR-17, FR-40; US-27)                  */
+  /* ------------------------------------------------------------------ */
+
+  /*
+   * Since 11 Dec 2026 every history entry keeps the content of its version,
+   * as small as it can: `changes` (only the parts that differ from the version
+   * before; null means removed) when the version before can be rebuilt, else
+   * the whole `content`. Versions approved before that keep nothing: they are
+   * listed, but cannot be compared. Versions are never removed: approve and
+   * mark verified only add entries.
+   */
+
+  /** The content of a mapping version: what a reviewer approves. */
+  model.snapshot = function (m) {
+    var out = {};
+    model.CONTENT_KEYS.forEach(function (k) { if (m[k] !== undefined) { out[k] = clone(m[k]); } });
+    return out;
+  };
+
+  /** The content of every history entry, rebuilt in order (null where nothing was kept). */
+  model.historyContents = function (history) {
+    var cur = null;
+    return (history || []).map(function (h) {
+      if (h.content) { cur = clone(h.content); }
+      else if (h.changes && cur) {
+        cur = clone(cur);
+        Object.keys(h.changes).forEach(function (k) { if (h.changes[k] === null) { delete cur[k]; } else { cur[k] = clone(h.changes[k]); } });
+      } else { cur = null; }
+      return cur;
+    });
+  };
+
+  /**
+   * What a new history entry keeps (FR-40): the changes from the live record
+   * `m` when its version can be rebuilt from the history, else all of `r`.
+   */
+  model.versionStore = function (m, r) {
+    var before = model.snapshot(m), after = model.snapshot(r);
+    var rebuilt = model.historyContents(m.history || []);
+    if (!rebuilt.length || !rebuilt[rebuilt.length - 1]) { return { content: after }; }
+    var ch = {};
+    model.CONTENT_KEYS.forEach(function (k) {
+      if (JSON.stringify(before[k]) !== JSON.stringify(after[k])) { ch[k] = after[k] === undefined ? null : clone(after[k]); }
+    });
+    return { changes: ch };
+  };
+
+  /**
+   * The history of `r`, the new version of the live mapping `m`, with
+   * `entry` added. When the history has no entry for the live version (a
+   * mapping approved before 11 Dec 2026), that version is written first with
+   * its content, so it can be compared from now on.
+   */
+  model.historyWith = function (m, r, entry) {
+    var h = (m.history || []).slice();
+    var cur = m.version || 1;
+    if (model.isLive(m) && !h.some(function (x) { return x.version === cur; })) {
+      h.push({ version: cur, approvedBy: m.approvedBy || '', approvedAt: m.approvedAt || '', submittedBy: m.submittedBy || '',
+        submittedAt: m.submittedAt || '', content: model.snapshot(m), backfilled: true });
+      h.sort(function (a, b) { return a.version - b.version; });
+    }
+    var base = Object.assign({}, m, { history: h });
+    return h.concat([Object.assign(entry, model.versionStore(base, r))]);
+  };
+
+  /**
+   * The versions of a mapping, newest first (US-27 AC-2): { version, at, by,
+   * approvedBy, verifiedFor, content (or null), summary }. The live version is
+   * always there, from the record itself when its history entry is missing.
+   */
+  model.versions = function (m, master, configDoc) {
+    if (!m || !model.isLive(m)) { return []; }
+    var contents = model.historyContents(m.history || []);
+    var list = (m.history || []).map(function (h, i) {
+      return { version: h.version, at: h.approvedAt || h.verifiedAt || '', by: h.submittedBy || h.approvedBy || h.verifiedBy || '',
+        approvedBy: h.approvedBy || '', verifiedFor: h.verifiedFor || '', verifiedBy: h.verifiedBy || '', content: contents[i] };
+    });
+    var cur = m.version || 1;
+    var mine = list.filter(function (v) { return v.version === cur; })[0];
+    if (!mine) {
+      list.push({ version: cur, at: m.verifiedAt && (!m.approvedAt || m.verifiedAt > m.approvedAt) ? m.verifiedAt : m.approvedAt || m.updatedAt || '',
+        by: m.submittedBy || m.approvedBy || '', approvedBy: m.approvedBy || '', verifiedFor: '', verifiedBy: '', content: model.snapshot(m) });
+    } else if (!mine.content) {
+      mine.content = model.snapshot(m);   // the live record is this version
+    }
+    list.sort(function (a, b) { return a.version - b.version; });
+    var prev = null;
+    list.forEach(function (v, i) {
+      if (v.verifiedFor) { v.summary = 'Marked verified for ' + v.verifiedFor; }
+      else if (!v.content) { v.summary = 'Approved (content not kept: approved before version history was stored)'; }
+      else if (i === 0) { v.summary = 'First version'; }
+      else if (!prev) { v.summary = 'Approved'; }
+      else {
+        var ch = model.diff(prev, v.content, master, configDoc).filter(function (d) { return d.changed; }).map(function (d) { return d.label; });
+        v.summary = ch.length ? 'Changed ' + ch.join(', ') : 'Approved with no change to the content';
+      }
+      if (v.content) { prev = v.content; }
+    });
+    return list.reverse();
+  };
+
+  /**
+   * Compare two versions (US-27 AC-1): only the parts that differ, before (the
+   * older) and after. Null when either version has no content kept.
+   */
+  model.compareVersions = function (m, a, b, master, configDoc) {
+    var vs = model.versions(m, master, configDoc);
+    var lo = Math.min(a, b), hi = Math.max(a, b);
+    var x = vs.filter(function (v) { return v.version === lo; })[0], y = vs.filter(function (v) { return v.version === hi; })[0];
+    if (!x || !y || !x.content || !y.content) { return null; }
+    return model.diff(x.content, y.content, master, configDoc).filter(function (d) { return d.changed; })
+      .map(function (d) { return { label: d.label, before: d.current, after: d.proposed }; });
+  };
+
+  /* ------------------------------------------------------------------ */
   /* Coverage dashboard (FR-33; US-26)                                    */
   /* ------------------------------------------------------------------ */
 
@@ -1924,32 +2040,41 @@
       });
     });
     var groups = {};
-    function mapEvent(at, who, verb, m) {
+    function mapEvent(at, who, verb, m, name) {
       if (!at) { return; }
       var k = who + '|' + at + '|' + verb;
       if (batchTimes[who + '|' + at]) { return; }   // already one line for the import
-      if (!groups[k]) { groups[k] = { at: at, who: who, verb: verb, maps: [] }; }
+      if (!groups[k]) { groups[k] = { at: at, who: who, verb: verb, maps: [], names: [] }; }
       groups[k].maps.push(m);
+      groups[k].names.push(name || m.field);
     }
     model.list(mapDoc, 'mappings').forEach(function (m) {
-      mapEvent(m.createdAt, m.createdBy || '', 'added {x}', m);
+      // each event carries the name the mapping had then, not a pending rename
+      var hist = m.history || [];
+      var conts = model.historyContents(hist);
+      var first = conts.filter(function (c) { return c && c.field; })[0];
+      mapEvent(m.createdAt, m.createdBy || '', 'added {x}', m, first ? first.field : m.field);
       var seen = {};
       seen[m.createdAt] = true;
-      (m.history || []).forEach(function (h) {
-        if (h.approvedAt) { mapEvent(h.approvedAt, h.approvedBy || '', 'approved {x}', m); seen[h.approvedAt] = true; }
-        if (h.verifiedAt) { mapEvent(h.verifiedAt, h.verifiedBy || '', 'marked {x} verified' + (h.verifiedFor ? ' for ' + h.verifiedFor : ''), m); seen[h.verifiedAt] = true; }
-      });
-      var w = model.proposed(m);
-      if (w.workflow === 'review' && w.submittedAt && !seen[w.submittedAt]) {
-        mapEvent(w.submittedAt, w.submittedBy || '', 'sent {x} for review', m); seen[w.submittedAt] = true;
+      function sent(at, who, name) {
+        if (at && !seen[at]) { mapEvent(at, who || '', 'sent {x} for review', m, name); seen[at] = true; }
       }
-      if (m.updatedAt && !seen[m.updatedAt]) { mapEvent(m.updatedAt, m.updatedBy || '', 'changed {x}', m); }
+      hist.forEach(function (h, i) {
+        var name = conts[i] && conts[i].field ? conts[i].field : m.field;
+        sent(h.submittedAt, h.submittedBy, name);
+        if (h.approvedAt) { mapEvent(h.approvedAt, h.approvedBy || '', 'approved {x}', m, name); seen[h.approvedAt] = true; }
+        if (h.verifiedAt) { mapEvent(h.verifiedAt, h.verifiedBy || '', 'marked {x} verified' + (h.verifiedFor ? ' for ' + h.verifiedFor : ''), m, name); seen[h.verifiedAt] = true; }
+      });
+      // a submission stays in the list after it is approved or returned
+      sent(m.submittedAt, m.submittedBy, m.field);
+      if (m.pending) { sent(m.pending.submittedAt, m.pending.submittedBy, m.pending.field || m.field); }
+      if (m.updatedAt && !seen[m.updatedAt]) { mapEvent(m.updatedAt, m.updatedBy || '', 'changed {x}', m, m.field); }
     });
     Object.keys(groups).forEach(function (k) {
       var g = groups[k];
       var one = g.maps.length === 1;
       ev.push({ at: g.at, who: g.who, link: one ? g.maps[0].id : null,
-        text: g.verb.replace('{x}', one ? model.proposed(g.maps[0]).field || g.maps[0].field : g.maps.length + ' mappings') });
+        text: g.verb.replace('{x}', one ? g.names[0] : g.maps.length + ' mappings') });
     });
     model.releases(configDoc).forEach(function (r) {
       if (r.status !== 'Live' || !r.liveAt) { return; }
@@ -2554,7 +2679,7 @@
           n.approvedBy = user; n.approvedAt = now;
           if (release) { n.verifiedRelease = release; }
           n.importBatch = b.id;
-          n.history = [{ version: 1, approvedBy: user, approvedAt: now, submittedBy: b.submittedBy }];
+          n.history = [{ version: 1, approvedBy: user, approvedAt: now, submittedBy: b.submittedBy, submittedAt: b.submittedAt, content: model.snapshot(n) }];
           out.push({ coll: 'mappings', record: n, original: null });
         }
       });
@@ -5909,6 +6034,44 @@
     return x ? new Date(Number(x[1]), Number(x[2]) - 1, Number(x[3]), Number(x[4]), Number(x[5])) : null;
   }
 
+  /** History and Compare versions (FR-17, FR-40; US-27). Versions are listed, never deleted. */
+  function historyCard(m) {
+    var vs = model.versions(m, master(), config());
+    if (!vs.length) { return ''; }
+    var sel = state.mapSel;
+    var withContent = vs.filter(function (v) { return v.content; });
+    if (sel.cmpA == null || sel.cmpB == null) {
+      sel.cmpB = withContent.length ? withContent[0].version : null;
+      sel.cmpA = withContent.length > 1 ? withContent[1].version : sel.cmpB;
+    }
+    var rows = vs.map(function (v) {
+      var who = v.verifiedFor ? esc(v.verifiedBy) : esc(v.by) + (v.approvedBy && v.approvedBy !== v.by ? ' <span class="dmh-muted">(approved by ' + esc(v.approvedBy) + ')</span>' : '');
+      return '<tr data-test="version-row" data-version="' + v.version + '"><td class="dmh-mono">v' + v.version + (v.version === m.version || (!m.version && v.version === 1) ? ' <span class="dmh-badge dmh-badge-ok">Live</span>' : '') + '</td>' +
+        '<td>' + esc(ui.when(v.at) || '—') + '</td><td>' + who + '</td><td data-test="version-summary">' + esc(v.summary) + '</td></tr>';
+    }).join('');
+    function pick(name, val) {
+      return '<select name="' + name + '" data-test="' + name + '">' + withContent.map(function (v) {
+        return '<option value="' + v.version + '"' + (v.version === val ? ' selected' : '') + '>v' + v.version + '</option>';
+      }).join('') + '</select>';
+    }
+    var cmp = '';
+    if (withContent.length > 1) {
+      var res = model.compareVersions(m, sel.cmpA, sel.cmpB, master(), config()) || [];
+      var lo = Math.min(sel.cmpA, sel.cmpB), hi = Math.max(sel.cmpA, sel.cmpB);
+      cmp = '<div class="dmh-compare" data-test="compare"><h3>Compare versions</h3><p class="dmh-inline">Compare ' + pick('cmpA', sel.cmpA) + ' with ' + pick('cmpB', sel.cmpB) + '</p>' +
+        (lo === hi ? '<p class="dmh-muted" data-test="compare-same">Choose two different versions.</p>'
+          : !res.length ? '<p class="dmh-muted" data-test="compare-none">v' + lo + ' and v' + hi + ' have the same content.</p>'
+          : '<table class="dmh-table dmh-diff" data-test="compare-table"><thead><tr><th></th><th>Before (v' + lo + ')</th><th>After (v' + hi + ')</th></tr></thead><tbody>' +
+            res.map(function (d) {
+              return '<tr data-test="compare-row"><th>' + esc(d.label) + '</th><td class="dmh-old">' + esc(d.before || '—') + '</td><td class="dmh-new">' + esc(d.after || '—') + '</td></tr>';
+            }).join('') + '</tbody></table>') + '</div>';
+    } else if (vs.length > 1) {
+      cmp = '<p class="dmh-muted" data-test="compare-unavailable">Versions approved before version history was stored cannot be compared.</p>';
+    }
+    return '<div class="dmh-card" data-test="history"><h2>History</h2><table class="dmh-table" data-test="versions"><thead><tr><th>Version</th><th>Date</th><th>Author</th><th>Summary</th></tr></thead><tbody>' +
+      rows + '</tbody></table>' + cmp + '</div>';
+  }
+
   function timingCard(m) {
     if (!state.whenAt || state.whenAt.id !== m.id) { state.whenAt = { id: m.id, value: localValue(new Date()) }; }
     var at = parseLocal(state.whenAt.value) || new Date();
@@ -6006,11 +6169,15 @@
         '<tr><th>Last verified release</th><td data-test="verified">' + esc(m.verifiedRelease || 'Not verified yet') +
           (m.verifiedBy ? ' <span class="dmh-muted">(' + esc(m.verifiedBy) + ', ' + esc(ui.when(m.verifiedAt)) + ')</span>' : '') + '</td></tr>' +
         '<tr><th>Version</th><td data-test="version">' + esc(String(m.version || (model.isLive(m) ? 1 : 0) || '—')) + '</td></tr>' +
-        '<tr><th>Last saved</th><td>' + esc((m.updatedBy || '') + (m.updatedAt ? ', ' + ui.when(m.updatedAt) : '')) + '</td></tr></table></div></div>';
+        '<tr><th>Last saved</th><td>' + esc((m.updatedBy || '') + (m.updatedAt ? ', ' + ui.when(m.updatedAt) : '')) + '</td></tr></table></div></div>' +
+        historyCard(m);
 
       main.querySelectorAll('img[data-shot]').forEach(function (img) {
         DMH.store.imageUrl(img.getAttribute('data-shot'), Number(img.getAttribute('data-ver'))).then(function (u) { img.src = u; },
           function () { img.alt = 'Screenshot could not be loaded'; });
+      });
+      main.querySelectorAll('select[name=cmpA], select[name=cmpB]').forEach(function (s) {
+        s.onchange = function () { state.mapSel[s.name] = Number(s.value); DMH.app.render(); };
       });
       var whenInput = main.querySelector('[data-test=when-at]');
       if (whenInput) {
