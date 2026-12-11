@@ -129,7 +129,8 @@ MAPPINGS = [
             dwh=[{"table": T_DWH_COMMIT["id"], "column": "C-DUNF", "transform": "Derived / calculated", "rule": "AMOUNT - SUM(CALLED_AMT)"}],
             ext=[{"table": T_EXT_FACT["id"], "column": "C-EUNF", "rule": "Direct copy", "job": "J-COMMIT"},
                  {"table": T_EXT_SNAP["id"], "column": "C-SUNF", "rule": "ROUND(UNFUNDED_AMT, 2)", "job": "J-SNAP"}],
-            appFields=["APPA-INV-03-F03"], portalFields=["DWA-COM-01-F04", "DWA-INV-02-F02"], approvedBy="J. Weber"),
+            appFields=["APPA-INV-03-F03"], portalFields=["DWA-COM-01-F04", "DWA-INV-02-F02"], approvedBy="J. Weber",
+            approvedAt="2026-11-20T10:00:00.000Z", verifiedRelease="R25.2", version=4),
     mapping("MAP-010", "Investor name", "approved", createdBy="A. Rossi", submittedBy="A. Rossi", updatedBy="A. Rossi",
             app=[{"table": T_INV["id"], "column": "C-INVNAME", "usedAs": "Value shown"}],
             dwh=[{"table": T_DWH_INV["id"], "column": "C-DINVNAME", "transform": "Renamed only", "rule": ""}],
@@ -162,10 +163,24 @@ MAPPINGS = [
 ]
 
 CONFIG = {"schema": 1, "collections": {
-    "settings": [{"id": "main", "rev": 1, "admins": [ME], "governance": ["Data Governance"], "syncMinutes": 5, "currentRelease": "R25.2"}],
+    "settings": [{"id": "main", "rev": 1, "admins": [ME], "governance": ["Data Governance"], "changeManagers": ["M. Lee"],
+                  "syncMinutes": 5, "currentRelease": "R25.2"}],
     "domains": [{"id": "D-INV", "rev": 1, "name": "Investor", "owner": "A. Rossi", "reviewers": ["A. Rossi", "J. Weber"]},
                 {"id": "D-FUND", "rev": 1, "name": "Fund accounting", "owner": "M. Lee", "reviewers": ["M. Lee"]}],
-    "jobs": JOBS}}
+    "jobs": JOBS,
+    # Releases & CRs (US-22). R25.3 is planned: Go live flags MAP-009, which uses CAPITAL_CALL.CALLED_AMT (CR-2550).
+    "releases": [
+        {"id": "REL-R251", "rev": 1, "name": "R25.1", "goLive": "2026-09-15", "status": "Live", "liveAt": "2026-09-15T18:00:00.000Z",
+         "liveBy": "M. Lee", "crs": ["CR-2481"], "objects": []},
+        {"id": "REL-R252", "rev": 1, "name": "R25.2", "goLive": "2026-11-10", "status": "Live", "liveAt": "2026-11-10T18:00:00.000Z",
+         "liveBy": "M. Lee", "crs": [], "objects": []},
+        {"id": "REL-R253", "rev": 1, "name": "R25.3", "goLive": "2027-01-12", "status": "Planned"}],
+    "crs": [
+        {"id": "CR-2481", "rev": 1, "key": "CR-2481", "title": "Unfunded commitment on the portal", "release": "REL-R251", "link": "", "objects": []},
+        {"id": "CR-2530", "rev": 1, "key": "CR-2530", "title": "Recallable distributions for the investor report", "release": "REL-R253", "link": "", "objects": []},
+        {"id": "CR-2544", "rev": 1, "key": "CR-2544", "title": "Investor legal name on snapshots", "release": "REL-R253", "link": "", "objects": []},
+        {"id": "CR-2550", "rev": 1, "key": "CR-2550", "title": "Called amount to 4 decimals", "release": "REL-R253", "link": "",
+         "objects": ["column:" + T_CALL["id"] + "|C-CALLED"]}]}}
 MASTER = {"schema": 1, "collections": {
     "tables": [T_COMMIT, T_CALL, T_INV, T_DWH_COMMIT, T_DWH_INV, T_EXT_FACT, T_EXT_SNAP],
     "screens": SCREENS, "screenFields": FIELDS}}

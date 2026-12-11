@@ -150,6 +150,8 @@
       case 'jobs': return 'Job ' + (r.name || r.id);
       case 'apps': return 'Application ' + (r.name || r.id);
       case 'settings': return 'Hub settings';
+      case 'releases': return 'Release ' + (r.name || r.id);
+      case 'crs': return r.key || r.id;
       case 'mappings': return 'Mapping ' + r.id + (r.field ? ' ' + r.field : '');
       default: return coll + ' ' + r.id;
     }
@@ -308,7 +310,7 @@
   ui.frame = function (route) {
     var built = DMH.screens || {};
     var nav = ui.NAV.map(function (n) {
-      var on = n.id === route.screen;
+      var on = n.id === route.screen || !!(built[route.screen] && built[route.screen].nav === n.id);
       if (!built[n.id]) {
         return '<span class="dmh-nav dmh-nav-off" title="Coming in a later increment" data-nav="' + esc(n.id) + '">' + esc(n.label) + '</span>';
       }

@@ -18,6 +18,7 @@
 
   function mappings() { return state.files.mappings.doc; }
   function master() { return state.files.master.doc; }
+  function config() { return state.files.config.doc; }
   function same(a, b) { return String(a || '').toLowerCase() === String(b || '').toLowerCase(); }
   function mine(w) { return same(w.isChange ? w.editedBy : w.createdBy, state.user) || same(w.submittedBy, state.user); }
   /** The version being worked on: a pending change to an approved mapping, or the mapping itself. */
@@ -63,7 +64,7 @@
 
   function rowHtml(tab, m) {
     var w = work(m);
-    var st = tab.id === 'approved' ? model.status(m, master()) : model.status(w, master());
+    var st = tab.id === 'approved' ? model.status(m, master(), config()) : model.status(w, master(), config());
     var extra = '';
     if (tab.id === 'returned' && w.reviewComment) {
       extra = '<div class="dmh-note dmh-note-bad" data-test="work-comment">' + esc(w.reviewComment.by || 'Reviewer') + ': ' + esc(w.reviewComment.text) + '</div>';

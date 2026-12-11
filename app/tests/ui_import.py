@@ -193,7 +193,7 @@ def _(app):
     weber.page.click("[data-test=approve]")
     weber.wait_toast("approved and published")
     m = [x for x in recs(weber, MP, "mappings") if x["id"] == "MAP-009"][0]
-    check(m["version"] == 2 and m["dwh"][0]["column"] == "C-DCALLED" and len(m["app"]) == 4, "updated DWH, kept the 4 sources")
+    check(m["version"] == 5 and m["dwh"][0]["column"] == "C-DCALLED" and len(m["app"]) == 4, "updated DWH, kept the 4 sources")
 
 
 @test("US-13 AC-6 The same rows with semicolons give the same result")

@@ -500,13 +500,14 @@
     var out = [];
     if (b.kind === 'mappings') {
       var mapDoc = docs.mappings;
+      var release = docs.config ? model.settings(docs.config).currentRelease : '';
       var taken = {};
       b.items.forEach(function (it) {
         if (it.existing) {
           var live = model.get(mapDoc, 'mappings', it.existing);
           if (!live) { return; }
           var withChange = model.withPending(live, Object.assign({}, it.record, { workflow: 'review', submittedBy: b.submittedBy, submittedAt: b.submittedAt, reviewers: b.reviewers }));
-          var rec = model.approve(withChange, user, now);
+          var rec = model.approve(withChange, user, now, release);
           rec.importBatch = b.id;
           out.push({ coll: 'mappings', record: rec, original: live });
         } else {
@@ -520,6 +521,7 @@
           n.submittedBy = b.submittedBy; n.submittedAt = b.submittedAt;
           n.reviewers = b.reviewers.slice();
           n.approvedBy = user; n.approvedAt = now;
+          if (release) { n.verifiedRelease = release; }
           n.importBatch = b.id;
           n.history = [{ version: 1, approvedBy: user, approvedAt: now, submittedBy: b.submittedBy }];
           out.push({ coll: 'mappings', record: n, original: null });

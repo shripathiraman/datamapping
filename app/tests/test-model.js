@@ -692,6 +692,95 @@ test('FR-28 A file that is not a ZIP is refused with a message', function () {
   eq(threw, 'not a zip');
 });
 
+/* ---------------- US-22 / US-23 · releases, go live, re-check (FR-15, FR-34, FR-35) ---------------- */
+
+function relFixture() {
+  var rec = model.toRecord(full(), WM);
+  rec.id = 'MAP-009'; rec.workflow = 'approved'; rec.version = 4; rec.approvedAt = '2026-11-01T10:00:00Z'; rec.verifiedRelease = 'R24.3';
+  var other = model.clone(rec); other.id = 'MAP-020'; other.field = 'Called amount'; other.cr = 'CR-2481';
+  var cfg = doc({
+    settings: [{ id: 'main', admins: ['Admin'], changeManagers: ['Chris Change'], currentRelease: 'R25.1' }],
+    releases: [{ id: 'REL-A', name: 'R25.1', goLive: '2026-10-01', status: 'Live', liveAt: '2026-10-01T08:00:00Z', crs: [], objects: [] },
+      { id: 'REL-B', name: 'R25.2', goLive: '2027-01-12', status: 'Planned' }],
+    crs: [{ id: 'CR-2481', key: 'CR-2481', title: 'Called amount precision', release: 'REL-B', objects: [] }]
+  });
+  return { rec: rec, other: other, cfg: cfg, maps: doc({ mappings: [rec, other] }) };
+}
+
+test('US-22 AC-1 Releases and CRs: checks, lookup any case, who may manage', function () {
+  var f = relFixture();
+  ok(model.checkRelease(f.cfg, { name: 'r25.2', goLive: '2027-02-01' }).name, 'duplicate name');
+  ok(model.checkRelease(f.cfg, { name: 'R25.3', goLive: '12 Jan' }).goLive, 'date');
+  eq(model.checkRelease(f.cfg, { name: 'R25.3', goLive: '2027-03-01' }), {});
+  ok(model.checkCr(f.cfg, { key: 'cr-2481', release: 'REL-B' }, true).key, 'already registered');
+  ok(model.checkCr(f.cfg, { key: 'CR 99', release: 'REL-B' }, true).key, 'bad key');
+  ok(model.checkCr(f.cfg, { key: 'CR-2500', release: 'REL-A' }, true).release, 'live release refused');
+  eq(model.checkCr(f.cfg, { key: 'CR-2500', release: 'REL-B' }, true), {});
+  eq(model.crOf(f.cfg, 'cr-2481').key, 'CR-2481');
+  eq(model.crs(f.cfg, 'REL-B').length, 1);
+  ok(model.canManageReleases(f.cfg, 'chris change'), 'change manager');
+  ok(!model.canManageReleases(f.cfg, 'Someone'), 'others not');
+});
+
+test('US-22 AC-2 A CR\'s objects: listed ones and those of mappings made for it', function () {
+  var f = relFixture();
+  var cr = model.crOf(f.cfg, 'CR-2481');
+  eq(model.crMappings(f.maps, 'cr-2481').map(function (m) { return m.id; }), ['MAP-020']);
+  var keys = model.crObjectKeys(cr, f.maps);
+  ok(keys.length > 0 && keys.every(function (k) { return /^(column|field):/.test(k); }), JSON.stringify(keys));
+  var listed = model.clone(cr); listed.objects = ['job:J2'];
+  eq(model.crObjectKeys(listed, f.maps)[0], 'job:J2');
+});
+
+test('US-22 AC-3 Go live flags Complete mappings that touch the CR\'s objects, not the CR\'s own', function () {
+  var f = relFixture();
+  var rel = model.get(f.cfg, 'releases', 'REL-B');
+  eq(model.status(f.rec, WM, f.cfg), 'Complete', 'before');
+  var p = model.goLivePreview(rel, f.cfg, f.maps, WM);
+  eq(p.crs, ['CR-2481']);
+  eq(p.flagged.map(function (m) { return m.id; }), ['MAP-009'], 'MAP-020 was made for CR-2481');
+  var live = model.goLive(rel, p, 'Chris Change', '2027-01-12T09:00:00Z');
+  eq([live.status, live.liveBy, live.crs], ['Live', 'Chris Change', ['CR-2481']]);
+  f.cfg.collections.releases[1] = live;
+  eq(model.status(f.rec, WM, f.cfg), 'Needs re-check');
+  eq(model.status(f.other, WM, f.cfg), 'Complete', 'own CR not flagged');
+  eq(model.status(f.rec, WM), 'Complete', 'without the config re-check is not looked at');
+  var re = model.recheck(f.rec, WM, f.cfg);
+  eq(re.length, 1); eq(re[0].release.name, 'R25.2');
+  // a later mapping change on the CR does not change what went live
+  f.maps.collections.mappings[1].app = [];
+  eq(model.status(f.rec, WM, f.cfg), 'Needs re-check', 'objects frozen at go live');
+});
+
+test('US-22 AC-4 Go live of a release whose CRs change nothing flags nothing', function () {
+  var f = relFixture();
+  f.cfg.collections.crs = [];
+  var p = model.goLivePreview(model.get(f.cfg, 'releases', 'REL-B'), f.cfg, f.maps, WM);
+  eq([p.objects.length, p.flagged.length], [0, 0]);
+});
+
+test('US-23 AC-1/2 Mark verified: a new version with who and when, status Complete again', function () {
+  var f = relFixture();
+  var rel = model.get(f.cfg, 'releases', 'REL-B');
+  f.cfg.collections.releases[1] = model.goLive(rel, model.goLivePreview(rel, f.cfg, f.maps, WM), 'C', '2027-01-12T09:00:00Z');
+  var v = model.markVerified(f.rec, 'R25.2', 'Bea Analyst', '2027-01-13T10:00:00Z');
+  eq([v.version, v.verifiedRelease, v.verifiedBy], [5, 'R25.2', 'Bea Analyst']);
+  eq(v.history[v.history.length - 1].verifiedFor, 'R25.2');
+  eq(model.status(v, WM, f.cfg), 'Complete');
+  // approved after go live also counts as checked
+  var a = model.clone(f.rec); a.approvedAt = '2027-01-14T00:00:00Z';
+  eq(model.status(a, WM, f.cfg), 'Complete');
+  // a Gap stays Gap: re-check is only for complete mappings
+  var g = model.clone(f.rec); g.notExtracted = true; g.ext = [];
+  eq(model.status(g, WM, f.cfg), 'Gap');
+});
+
+test('FR-18 Approve records the current release as last verified', function () {
+  var m = { id: 'MAP-1', workflow: 'review', submittedBy: 'A', field: 'x' };
+  eq(model.approve(m, 'B', '2027-01-01T00:00:00Z', 'R25.2').verifiedRelease, 'R25.2');
+  eq(model.approve(m, 'B', '2027-01-01T00:00:00Z').verifiedRelease, undefined);
+});
+
 /** A ZIP whose entries are already deflated (method 8), as Excel writes them. */
 function deflatedZip(files) {
   var parts = [], central = [], off = 0;

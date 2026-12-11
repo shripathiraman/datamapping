@@ -175,6 +175,8 @@
 #dmh-root .dmh-toast-bad { background: var(--dmh-bad); }
 
 /* Mapping wizard (FR-19, FR-20) */
+#dmh-root .dmh-note-warn { background: var(--dmh-warn-bg); border-color: #fcd34d; color: var(--dmh-warn); }
+#dmh-root .dmh-note-warn .dmh-plain { margin: 6px 0; }
 #dmh-root .dmh-note-bad { background: var(--dmh-bad-bg); border-color: #fecdca; color: var(--dmh-bad); }
 #dmh-root .dmh-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 #dmh-root .dmh-step { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; border: 1px solid transparent; background: transparent; border-radius: 6px; padding: 8px 10px; cursor: pointer; }

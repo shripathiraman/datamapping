@@ -125,6 +125,7 @@
       rev: s.rev || 0,
       admins: Array.isArray(s.admins) ? s.admins : [],
       governance: Array.isArray(s.governance) ? s.governance : [],
+      changeManagers: Array.isArray(s.changeManagers) ? s.changeManagers : [],
       syncMinutes: typeof s.syncMinutes === 'number' && s.syncMinutes > 0 ? s.syncMinutes : 5,
       currentRelease: s.currentRelease || ''
     };
@@ -809,7 +810,7 @@
   };
 
   /** Approve & publish (US-15 AC-3): the change becomes the live version, one version up, with the approver. */
-  model.approve = function (m, user, now) {
+  model.approve = function (m, user, now, release) {
     var w = model.proposed(m);
     var r = clone(m);
     delete r.pending;
@@ -822,6 +823,7 @@
     r.version = (m.version || 0) + 1;
     r.approvedBy = user;
     r.approvedAt = now;
+    if (release) { r.verifiedRelease = release; }
     r.history = (m.history || []).concat([{ version: r.version, approvedBy: user, approvedAt: now, submittedBy: w.submittedBy || '' }]);
     return r;
   };
@@ -883,10 +885,11 @@
   /**
    * Status shown to users (FR-34), worked out from the record. Workflow is
    * requested (saved with "Requested only"), draft, review, returned or
-   * approved. Needs re-check
-   * comes with Releases & CRs (FR-35) in a later increment.
+   * approved. With the config file given, an approved and complete mapping
+   * that a release changed after it was last checked is Needs re-check
+   * (FR-35); without it, re-check is not looked at.
    */
-  model.status = function (m, master) {
+  model.status = function (m, master, configDoc) {
     var wf = m.workflow || 'draft';
     if (wf === 'requested') { return 'Requested'; }
     if (wf === 'review') { return 'In review'; }
@@ -897,7 +900,210 @@
     var hasExt = (m.ext || []).some(filled);
     var complete = model.valueSources(m).some(filled) && filled((m.dwh || [])[0]) && hasExt && !m.notExtracted &&
       ((m.appFields || []).length + (m.portalFields || []).length > 0);
-    return complete && !usesRetired(master, m) ? 'Complete' : 'Gap';
+    if (!complete || usesRetired(master, m)) { return 'Gap'; }
+    if (configDoc && model.recheck(m, master, configDoc).length) { return 'Needs re-check'; }
+    return 'Complete';
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Releases and CRs, go live and re-check (FR-15, FR-35; US-22, US-23)  */
+  /* ------------------------------------------------------------------ */
+
+  /*
+   * Releases and CRs live in the config file (collections "releases" and
+   * "crs"), so Go live is one save: the release turns Live and becomes the
+   * current release together. Go live does not write to any mapping. It
+   * freezes on the release the objects its CRs change and the CR keys; a
+   * mapping is Needs re-check while a live release that went live after the
+   * mapping was last approved or verified touches one of those objects. Mark
+   * verified saves a new version of the mapping with the time, which clears it.
+   */
+
+  /** Releases, by go-live date then name. */
+  model.releases = function (configDoc) {
+    return model.list(configDoc, 'releases').slice().sort(function (a, b) {
+      var x = String(a.goLive || '') + '\u0001' + lower(a.name), y = String(b.goLive || '') + '\u0001' + lower(b.name);
+      return x < y ? -1 : x > y ? 1 : 0;
+    });
+  };
+
+  /** A release by id or name (any case), or null. */
+  model.releaseOf = function (configDoc, idOrName) {
+    var q = lower(idOrName);
+    if (!q) { return null; }
+    return model.list(configDoc, 'releases').filter(function (r) { return lower(r.id) === q || lower(r.name) === q; })[0] || null;
+  };
+
+  /** CRs, of one release when releaseId is given, by key. */
+  model.crs = function (configDoc, releaseId) {
+    return model.list(configDoc, 'crs').filter(function (c) { return !releaseId || c.release === releaseId; })
+      .sort(function (a, b) { return lower(a.key) < lower(b.key) ? -1 : lower(a.key) > lower(b.key) ? 1 : 0; });
+  };
+
+  /** A CR by key (any case), or null. */
+  model.crOf = function (configDoc, key) {
+    var q = lower(key);
+    if (!q) { return null; }
+    return model.list(configDoc, 'crs').filter(function (c) { return lower(c.key) === q; })[0] || null;
+  };
+
+  /** May this user register releases and CRs and go live? Hub admins and change managers (FR-35). */
+  model.canManageReleases = function (configDoc, user) {
+    return model.isAdmin(configDoc, user) || hasName(model.settings(configDoc).changeManagers, user);
+  };
+
+  model.CR_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
+
+  /** Release form check: name required and unique, go-live a date (yyyy-mm-dd). */
+  model.checkRelease = function (configDoc, r) {
+    var e = {};
+    var name = String(r.name || '').trim();
+    if (!name) { e.name = 'Enter the release name'; }
+    else if (model.list(configDoc, 'releases').some(function (x) { return x.id !== r.id && lower(x.name) === lower(name); })) {
+      e.name = 'A release called ' + name + ' already exists';
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(r.goLive || '')) || isNaN(new Date(r.goLive + 'T00:00:00Z'))) { e.goLive = 'Enter the go-live date'; }
+    return e;
+  };
+
+  /** CR form check: key like CR-2481, unique; a planned release. isNew: the key is being added. */
+  model.checkCr = function (configDoc, c, isNew) {
+    var e = {};
+    var key = upper(c.key);
+    if (!key) { e.key = 'Enter the CR key, e.g. CR-2481'; }
+    else if (!model.CR_KEY.test(key)) { e.key = 'A CR key looks like CR-2481'; }
+    else if (isNew && model.crOf(configDoc, key)) { e.key = key + ' is already registered'; }
+    var rel = model.get(configDoc, 'releases', c.release);
+    if (!rel) { e.release = 'Choose the release'; }
+    else if (rel.status === 'Live') { e.release = rel.name + ' is live already: choose a planned release'; }
+    if (c.link && !/^https?:\/\//i.test(String(c.link))) { e.link = 'A link starts with https://'; }
+    return e;
+  };
+
+  /** An object of a stored key ("column:<table>|<column>", "table:", "field:", "screen:", "job:"), without the registers. */
+  function keyObject(key) {
+    var i = String(key).indexOf(':');
+    var kind = key.slice(0, i), rest = key.slice(i + 1);
+    if (kind === 'column') { var p = rest.split('|'); return { key: key, kind: 'column', table: p[0], column: p[1] }; }
+    if (kind === 'table') { return { key: key, kind: 'table', table: rest }; }
+    if (kind === 'field') { return { key: key, kind: 'field', field: rest }; }
+    if (kind === 'screen') { return { key: key, kind: 'screen', screen: rest }; }
+    if (kind === 'job') { return { key: key, kind: 'job', job: rest }; }
+    return null;
+  }
+  model.keyObject = keyObject;
+
+  /** The register objects a mapping version uses: its columns and screen fields, as keys. */
+  model.mappingObjectKeys = function (m) {
+    var out = [];
+    function add(k) { if (out.indexOf(k) === -1) { out.push(k); } }
+    [].concat(m.app || [], m.dwh || [], m.ext || []).forEach(function (r) {
+      if (r && r.table && r.column) { add('column:' + r.table + '|' + r.column); }
+      if (r && r.joinsTo && r.joinsTo.table && r.joinsTo.column) { add('column:' + r.joinsTo.table + '|' + r.joinsTo.column); }
+    });
+    [].concat(m.appFields || [], m.portalFields || []).forEach(function (f) { add('field:' + f); });
+    return out;
+  };
+
+  /** Mappings created or changed for a CR: the live record or its pending change names it. */
+  model.crMappings = function (mapDoc, key) {
+    var q = lower(key);
+    return model.list(mapDoc, 'mappings').filter(function (m) {
+      return lower(m.cr) === q || (m.pending && lower(m.pending.cr) === q);
+    });
+  };
+
+  /**
+   * The objects a CR changes (FR-35): the ones listed on it, and the columns
+   * and fields of the mappings created or changed for it (their proposed
+   * version, which is what the CR brings). Keys, no repeats.
+   */
+  model.crObjectKeys = function (cr, mapDoc) {
+    var out = (cr.objects || []).slice();
+    model.crMappings(mapDoc, cr.key).forEach(function (m) {
+      var w = m.pending && lower(m.pending.cr) === lower(cr.key) ? model.proposed(m) : m;
+      model.mappingObjectKeys(w).forEach(function (k) { if (out.indexOf(k) === -1) { out.push(k); } });
+    });
+    return out;
+  };
+
+  /** A readable name for an object key, from the registers when they know it. */
+  model.objectLabel = function (master, configDoc, key) {
+    var o = keyObject(key);
+    if (!o) { return key; }
+    if (o.kind === 'column') { return model.refName(master, o.table, o.column) || (o.table + '.' + o.column); }
+    if (o.kind === 'table') { var t = model.get(master, 'tables', o.table); return t ? model.tableName(t) : o.table; }
+    if (o.kind === 'field') { return fieldName(master, o.field); }
+    if (o.kind === 'screen') { var s = model.get(master, 'screens', o.screen); return s ? s.id + ' ' + s.name : o.screen; }
+    var j = model.get(configDoc, 'jobs', o.job);
+    return j ? j.name : o.job;
+  };
+
+  /** When the mapping was last checked: approved or marked verified, whichever is later. */
+  function lastCheck(m) {
+    var a = String(m.approvedAt || ''), v = String(m.verifiedAt || '');
+    return a > v ? a : v;
+  }
+
+  /**
+   * Live releases that changed this mapping after it was last checked:
+   * [{ release, objects: [key] }], oldest first. A mapping made for one of the
+   * release's own CRs is not flagged by that release.
+   */
+  model.recheck = function (m, master, configDoc) {
+    if (!m || m.workflow !== 'approved') { return []; }
+    var since = lastCheck(m);
+    var out = [];
+    model.releases(configDoc).filter(function (r) { return r.status === 'Live' && r.liveAt; })
+      .sort(function (a, b) { return String(a.liveAt) < String(b.liveAt) ? -1 : 1; })
+      .forEach(function (r) {
+        if (since && String(r.liveAt) <= since) { return; }
+        if ((r.crs || []).some(function (k) { return lower(k) === lower(m.cr); })) { return; }
+        var hit = (r.objects || []).filter(function (k) { var o = keyObject(k); return o && touches(m, o, master).length > 0; });
+        if (hit.length) { out.push({ release: r, objects: hit }); }
+      });
+    return out;
+  };
+
+  /**
+   * What Go live would do (US-22 AC-3, AC-4): { crs: [key], objects: [key],
+   * flagged: [mapping] }. Flagged are the mappings that are Complete now,
+   * were not made for one of its CRs and touch one of its objects.
+   */
+  model.goLivePreview = function (release, configDoc, mapDoc, master) {
+    var crs = model.crs(configDoc, release.id);
+    var keys = [];
+    crs.forEach(function (c) { model.crObjectKeys(c, mapDoc).forEach(function (k) { if (keys.indexOf(k) === -1) { keys.push(k); } }); });
+    var crKeys = crs.map(function (c) { return c.key; });
+    var objs = keys.map(keyObject).filter(Boolean);
+    var flagged = model.list(mapDoc, 'mappings').filter(function (m) {
+      if (crKeys.some(function (k) { return lower(k) === lower(m.cr); })) { return false; }
+      if (model.status(m, master, configDoc) !== 'Complete') { return false; }
+      return objs.some(function (o) { return touches(m, o, master).length > 0; });
+    });
+    return { crs: crKeys, objects: keys, flagged: flagged };
+  };
+
+  /** The release record after Go live, with the objects and CR keys frozen. */
+  model.goLive = function (release, preview, user, now) {
+    var r = clone(release);
+    r.status = 'Live';
+    r.liveAt = now;
+    r.liveBy = user;
+    r.crs = preview.crs.slice();
+    r.objects = preview.objects.slice();
+    return r;
+  };
+
+  /** Mark verified for a release (FR-15, US-23 AC-2): a new version with who and when; no review. */
+  model.markVerified = function (m, releaseName, user, now) {
+    var r = clone(m);
+    r.version = (m.version || 1) + 1;
+    r.verifiedRelease = releaseName;
+    r.verifiedAt = now;
+    r.verifiedBy = user;
+    r.history = (m.history || []).concat([{ version: r.version, verifiedFor: releaseName, verifiedBy: user, verifiedAt: now }]);
+    return r;
   };
 
   /**
@@ -1201,7 +1407,7 @@
       });
       if (!fromScreen && shallow <= 2) { lin.dwh.forEach(function (i) { retest[i.name] = 'DWH column'; }); }
       if (dom) { owners[dom.owner || dom.name] = dom.name; }
-      rows.push({ m: m, status: model.status(m, master), domain: dom ? dom.name : '', owner: dom ? dom.owner : '', via: via,
+      rows.push({ m: m, status: model.status(m, master, configDoc), domain: dom ? dom.name : '', owner: dom ? dom.owner : '', via: via,
         layers: layers, dev: dev, mismatches: n });
     });
     rows.sort(function (a, b) { return lower(a.m.field) < lower(b.m.field) ? -1 : 1; });
@@ -1275,7 +1481,7 @@
       var text = { app: lower(cols(lin.app)), dwh: lower(cols(lin.dwh)), ext: lower(cols(lin.ext)), screens: lower(scr) };
       var dom = model.get(configDoc, 'domains', m.domain);
       text.all = [lower(m.field), lower(m.description), lower(m.id), lower((m.tags || []).join(' ')), lower(m.cr), text.app, text.dwh, text.ext, text.screens].join(' \u0001 ');
-      return { m: m, lineage: lin, status: model.status(m, master), domainName: dom ? dom.name : '', text: text };
+      return { m: m, lineage: lin, status: model.status(m, master, configDoc), domainName: dom ? dom.name : '', text: text };
     });
   };
 
@@ -1319,7 +1525,7 @@
   };
 
   /** Mappings by screen field and by table column, built once per data version. */
-  model.browseIndex = function (mapDoc, master) {
+  model.browseIndex = function (mapDoc, master, configDoc) {
     var byField = {}, byColumn = {};
     function add(map, key, m) {
       map[key] = map[key] || [];
@@ -1332,11 +1538,12 @@
         if (r.joinsTo && r.joinsTo.table && r.joinsTo.column) { add(byColumn, r.joinsTo.table + '|' + r.joinsTo.column, m); }
       });
     });
-    return { byField: byField, byColumn: byColumn, master: master };
+    return { byField: byField, byColumn: byColumn, master: master, config: configDoc || null };
   };
 
-  var STATUS_RANK = { Complete: 5, Gap: 4, 'In review': 3, Returned: 2, Draft: 2, Requested: 1 };
-  var BROWSE_GROUP = { Complete: 'complete', Gap: 'gap', 'In review': 'progress', Returned: 'progress', Draft: 'progress', Requested: 'progress' };
+  var STATUS_RANK = { Complete: 6, 'Needs re-check': 5, Gap: 4, 'In review': 3, Returned: 2, Draft: 2, Requested: 1 };
+  // Needs re-check is still traced end to end; its own badge says it has to be checked (FR-34).
+  var BROWSE_GROUP = { Complete: 'complete', 'Needs re-check': 'complete', Gap: 'gap', 'In review': 'progress', Returned: 'progress', Draft: 'progress', Requested: 'progress' };
 
   /** Browse status chips (FR-32): Not mapped and Technical among them. */
   model.BROWSE_CHIPS = [
@@ -1345,8 +1552,8 @@
   ];
 
   /** One browse row: the mappings that use it and the status they give it. */
-  function browseRow(base, list, technical, master) {
-    var maps = (list || []).map(function (m) { return { id: m.id, field: m.field, status: model.status(m, master) }; })
+  function browseRow(base, list, technical, master, configDoc) {
+    var maps = (list || []).map(function (m) { return { id: m.id, field: m.field, status: model.status(m, master, configDoc) }; })
       .sort(function (a, b) { return (STATUS_RANK[b.status] || 0) - (STATUS_RANK[a.status] || 0); });
     base.mappings = maps;
     base.group = technical ? 'technical' : !maps.length ? 'notMapped' : BROWSE_GROUP[maps[0].status] || 'progress';
@@ -1366,7 +1573,7 @@
   model.browseRows = function (index, master, source, itemId) {
     if (source.kind === 'screens') {
       return model.fieldsOf(master, itemId).map(function (f) {
-        return browseRow({ id: f.id, name: f.label, position: f.position, kind: f.kind, usedAs: f.kind }, index.byField[f.id], f.kind === 'Technical', master);
+        return browseRow({ id: f.id, name: f.label, position: f.position, kind: f.kind, usedAs: f.kind }, index.byField[f.id], f.kind === 'Technical', master, index.config);
       });
     }
     var t = model.get(master, 'tables', itemId);
@@ -1380,7 +1587,7 @@
           if (u && used.indexOf(u) === -1) { used.push(u); }
         });
       });
-      return browseRow({ id: c.id, name: c.name, type: c.type, key: !!c.key, usedAs: used.join(', ') }, list, !!c.technical, master);
+      return browseRow({ id: c.id, name: c.name, type: c.type, key: !!c.key, usedAs: used.join(', ') }, list, !!c.technical, master, index.config);
     });
   };
 

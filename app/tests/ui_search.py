@@ -80,7 +80,7 @@ def _(app):
     app.open(sample(), hash="#dmh:search")
     row = "[data-test=result][data-map=MAP-009]"
     t = app.text(row)
-    for part in ["Unfunded commitment", "Complete", "Investor", "MAP-009", "Not verified yet"]:
+    for part in ["Unfunded commitment", "Complete", "Investor", "MAP-009", "R25.2"]:
         check(part in t, "%s in %s" % (part, t))
     layers = app.page.eval_on_selector_all(row + " [data-layer-chip]", "c => c.map(x => x.dataset.layerChip)")
     check(layers == ["sourceScreens", "app", "app", "dwh", "ext", "ext", "portalScreens", "portalScreens"], layers)
@@ -187,7 +187,7 @@ def _(app):
     app.open(sample(), hash="#dmh:mapping/MAP-009")
     check(app.text("[data-test=owner]") == "A. Rossi (domain owner)", app.text("[data-test=owner]"))
     check(app.text("[data-test=approver]") == "J. Weber", app.text("[data-test=approver]"))
-    check(app.text("[data-test=ownership] [data-test=verified]") == "Not verified yet", "no release verified yet")
+    check(app.text("[data-test=ownership] [data-test=verified]") == "R25.2", "last verified release of the sample data")
 
 
 @test("FR-14 A draft's page offers to continue and submit; My work links to the mapping page")

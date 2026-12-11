@@ -185,7 +185,7 @@ def _(app):
     app.dialog_click("Discard change")
     app.wait_toast("discarded")
     r = rec(app, "MAP-009")
-    check("pending" not in r and r["workflow"] == "approved" and r["version"] == 1, r)
+    check("pending" not in r and r["workflow"] == "approved" and r["version"] == 4, r)
 
 
 # ---------------- US-16 · My work ----------------

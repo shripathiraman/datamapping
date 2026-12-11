@@ -27,10 +27,10 @@
   function mappings() { return state.files.mappings.doc; }
   function config() { return state.files.config.doc; }
 
-  var cache = { maps: null, master: null, index: null };
+  var cache = { maps: null, master: null, config: null, index: null };
   function index() {
-    if (cache.maps !== mappings() || cache.master !== master()) {
-      cache = { maps: mappings(), master: master(), index: model.browseIndex(mappings(), master()) };
+    if (cache.maps !== mappings() || cache.master !== master() || cache.config !== config()) {
+      cache = { maps: mappings(), master: master(), config: config(), index: model.browseIndex(mappings(), master(), config()) };
     }
     return cache.index;
   }
@@ -91,7 +91,10 @@
     var body = shown.map(function (r) {
       var b = GROUP_BADGE[r.group];
       // in progress: show the mapping's own status (Requested, Draft, In review), not one label for all
-      if (r.group === 'progress') { b = [model.statusChip(r.mappings[0].status), '']; }
+      if (r.group === 'progress') {
+        b = r.mappings[0].status === 'Returned' ? ['Returned', 'dmh-badge-bad'] : [model.statusChip(r.mappings[0].status), ''];
+      }
+      if (r.mappings.length && r.mappings[0].status === 'Needs re-check') { b = ['Needs re-check', 'dmh-badge-warn']; }
       var first = src.kind === 'screens'
         ? '<td>' + esc(r.position == null ? '' : r.position) + '</td><td>' + esc(r.name) + '</td><td>' + esc(r.kind || '') + '</td>'
         : '<td class="dmh-mono">' + esc(r.name) + (r.key ? ' <span class="dmh-muted">key</span>' : '') + '</td><td class="dmh-mono">' + esc(r.type || '') + '</td><td>' + esc(r.usedAs || '') + '</td>';
