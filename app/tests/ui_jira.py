@@ -84,6 +84,21 @@ def _(app):
     check(app.page.input_value("dialog[open] [name=title]") == "My own title", "kept")
 
 
+@test("US-22 AC-5 Changing to a key Jira does not know clears the title and link the last lookup filled")
+def _(app):
+    app.open(make_dummy.attachments(), user=ME, hash="#dmh:releases")
+    fake_jira(app)
+    add_cr(app)
+    app.dialog_fill({"key": "CR-2600"})
+    app.page.click("dialog[open] [data-test=jira-lookup]")
+    note(app)
+    check(app.page.input_value("dialog[open] [name=title]") == "Fund level totals on the portal", "filled first")
+    app.dialog_fill({"key": "CR-9999"})
+    app.page.click("dialog[open] [data-test=jira-lookup]")
+    check("CR-9999 was not found" in note(app), note(app))
+    check(app.page.input_value("dialog[open] [name=title]") == "" and app.page.input_value("dialog[open] [name=link]") == "", "cleared")
+
+
 @test("US-22 AC-5 Key not found: saved as typed, with a note on the CR page")
 def _(app):
     app.open(make_dummy.attachments(), user=ME, hash="#dmh:releases")

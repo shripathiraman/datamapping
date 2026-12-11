@@ -6512,6 +6512,8 @@
         note.className = 'dmh-hint dmh-ok-text';
         jiraResult = { key: key, status: 'found' };
       } else {
+        // an earlier lookup's title and link belong to another key: clear them, keep what was typed by hand (Codex, PR 25)
+        ['title', 'link'].forEach(function (n) { if (f[n].dataset.auto) { f[n].value = ''; delete f[n].dataset.auto; } });
         note.textContent = res.note;
         note.className = 'dmh-hint dmh-warn-text';
         if (res.authUrl) {
