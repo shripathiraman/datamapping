@@ -1043,12 +1043,18 @@
   };
 
   /**
-   * The objects a CR changes (FR-35): the ones listed on it, and the columns
+   * The objects a CR changes (FR-35): the ones listed on it, the start objects
+   * of analyses saved for it (with the config file given), and the columns
    * and fields of the mappings created or changed for it (their proposed
    * version, which is what the CR brings). Keys, no repeats.
    */
-  model.crObjectKeys = function (cr, mapDoc) {
+  model.crObjectKeys = function (cr, mapDoc, configDoc) {
     var out = (cr.objects || []).slice();
+    if (configDoc) {
+      model.analyses(configDoc, { cr: cr.key }).forEach(function (a) {
+        (a.objects || []).forEach(function (k) { if (out.indexOf(k) === -1) { out.push(k); } });
+      });
+    }
     model.crMappings(mapDoc, cr.key).forEach(function (m) {
       var w = m.pending && lower(m.pending.cr) === lower(cr.key) ? model.proposed(m) : m;
       model.mappingObjectKeys(w).forEach(function (k) { if (out.indexOf(k) === -1) { out.push(k); } });
@@ -1102,7 +1108,9 @@
   model.goLivePreview = function (release, configDoc, mapDoc, master) {
     var crs = model.crs(configDoc, release.id);
     var keys = [];
-    crs.forEach(function (c) { model.crObjectKeys(c, mapDoc).forEach(function (k) { if (keys.indexOf(k) === -1) { keys.push(k); } }); });
+    function add(k) { if (keys.indexOf(k) === -1) { keys.push(k); } }
+    crs.forEach(function (c) { model.crObjectKeys(c, mapDoc, configDoc).forEach(add); });
+    model.analyses(configDoc, { release: release.id }).forEach(function (a) { (a.objects || []).forEach(add); });
     var crKeys = crs.map(function (c) { return c.key; });
     var objs = keys.map(keyObject).filter(Boolean);
     var flagged = model.list(mapDoc, 'mappings').filter(function (m) {
@@ -1475,6 +1483,65 @@
     });
     res.portal.forEach(function (p) { out.push([q('Portal screen to check'), q(p.screen + ' ' + p.screenName), q(p.fields.join('; ')), ''].join(',')); });
     return out.join('\r\n') + '\r\n';
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Saved impact analyses (FR-25; US-21)                                 */
+  /* ------------------------------------------------------------------ */
+
+  /*
+   * Saved in the config file (collection "analyses"), beside the releases and
+   * CRs they link to. Each keeps its start objects and type of change, to
+   * re-run it, and a copy of its result as it was when saved (US-21 AC-2).
+   * Its objects count as objects of the linked CR or release at Go live (FR-35).
+   */
+  model.LINK_KINDS = [
+    { id: '', label: 'Nothing' }, { id: 'cr', label: 'A CR' }, { id: 'release', label: 'A release' }, { id: 'incident', label: 'An incident' }
+  ];
+
+  /** The result as kept on a saved analysis: no mapping records, only what the views show. */
+  model.analysisSnapshot = function (res) {
+    return {
+      direction: res.direction, change: res.change.id,
+      rows: res.rows.map(function (r) {
+        return { m: { id: r.m.id, field: r.m.field }, status: r.status, domain: r.domain, owner: r.owner,
+          via: r.via.map(function (v) { return { object: v.object, how: v.how, layer: v.layer }; }),
+          layers: clone(r.layers), dev: clone(r.dev), mismatches: r.mismatches };
+      }),
+      owners: clone(res.owners), portal: clone(res.portal), jobs: clone(res.jobs), retest: clone(res.retest),
+      mismatchCount: res.mismatchCount, nothing: res.nothing
+    };
+  };
+
+  /** Save form check: a name, and the CR or release it links to must exist; an incident needs its reference. */
+  model.checkAnalysis = function (configDoc, a) {
+    var e = {};
+    if (!String(a.name || '').trim()) { e.name = 'Name the analysis'; }
+    var l = a.link || {};
+    if (l.kind === 'cr' && !model.crOf(configDoc, l.id)) { e.linkCr = 'Choose the CR'; }
+    if (l.kind === 'release' && !model.get(configDoc, 'releases', l.id)) { e.linkRelease = 'Choose the release'; }
+    if (l.kind === 'incident' && !String(l.id || '').trim()) { e.linkIncident = 'Enter the incident reference'; }
+    return e;
+  };
+
+  /** Saved analyses, newest first; only those linked to a CR key or release id when given. */
+  model.analyses = function (configDoc, filter) {
+    filter = filter || {};
+    return model.list(configDoc, 'analyses').filter(function (a) {
+      var l = a.link || {};
+      if (filter.cr) { return l.kind === 'cr' && lower(l.id) === lower(filter.cr); }
+      if (filter.release) { return l.kind === 'release' && l.id === filter.release; }
+      return true;
+    }).sort(function (a, b) { return String(a.savedAt || '') < String(b.savedAt || '') ? 1 : -1; });
+  };
+
+  /** "CR-2481", "Release R25.3", "Incident INC-123" or "". */
+  model.linkText = function (configDoc, a) {
+    var l = (a && a.link) || {};
+    if (l.kind === 'cr') { return l.id; }
+    if (l.kind === 'release') { var r = model.get(configDoc, 'releases', l.id); return 'Release ' + (r ? r.name : l.id); }
+    if (l.kind === 'incident') { return 'Incident ' + l.id; }
+    return '';
   };
 
   /* ------------------------------------------------------------------ */
@@ -3081,6 +3148,7 @@
       case 'settings': return 'Hub settings';
       case 'releases': return 'Release ' + (r.name || r.id);
       case 'crs': return r.key || r.id;
+      case 'analyses': return 'Saved analysis ' + (r.name || r.id);
       case 'mappings': return 'Mapping ' + r.id + (r.field ? ' ' + r.field : '');
       default: return coll + ' ' + r.id;
     }
@@ -5583,8 +5651,8 @@
  * Hub admins and change managers register releases (name, go-live date,
  * Planned or Live) and, under each, CRs (key, title, Jira link, and the
  * objects the CR changes). A CR page lists those objects, the mappings
- * created or changed for it with their review status, and its saved impact
- * analyses. Go live shows in a dialog how many mappings will be flagged Needs
+ * created or changed for it with their review status, and the impact
+ * analyses saved for it (US-21). Go live shows in a dialog how many mappings will be flagged Needs
  * re-check, then makes the release Live and current in one save.
  *
  * Address: #dmh:releases, #dmh:cr/<CR key>.
@@ -5662,14 +5730,17 @@
     var isNew = !c;
     c = c || { release: releaseId || '' };
     var planned = model.releases(config()).filter(function (r) { return r.status !== 'Live' || r.id === c.release; });
+    var cur = model.get(config(), 'releases', c.release);
+    // A CR of a live release stays there: Go live froze it on that release (Codex finding on PR 19).
+    var locked = !isNew && cur && cur.status === 'Live';
     var lines = (c.objects || []).map(function (k) { return model.objectLabel(master(), config(), k); }).join('\n');
     ui.modal(isNew ? 'Add a CR' : 'Edit ' + c.key, '<form class="dmh-form" novalidate>' +
       ui.row('CR key *', 'key', '<input name="key" value="' + esc(c.key || '') + '" placeholder="CR-2481" autocomplete="off"' + (isNew ? '' : ' readonly') + '>',
         isNew ? 'As in Jira. The hub never writes to Jira.' : 'The key cannot change: mappings refer to it.') +
       ui.row('Title', 'title', '<input name="title" value="' + esc(c.title || '') + '" autocomplete="off">') +
-      ui.row('Release *', 'release', '<select name="release"><option value="">Choose release</option>' + planned.map(function (r) {
+      ui.row('Release *', 'release', '<select name="release"' + (locked ? ' disabled' : '') + '><option value="">Choose release</option>' + planned.map(function (r) {
         return '<option value="' + esc(r.id) + '"' + (r.id === c.release ? ' selected' : '') + '>' + esc(r.name + ' · ' + day(r.goLive)) + '</option>';
-      }).join('') + '</select>') +
+      }).join('') + '</select>', locked ? cur.name + ' is live, so this CR stays in it.' : '') +
       ui.row('Jira link', 'link', '<input name="link" value="' + esc(c.link || '') + '" placeholder="https://jira.example.com/browse/CR-2481" autocomplete="off">') +
       ui.row('Objects this CR changes', 'objects', '<textarea name="objects" rows="5" data-test="cr-objects">' + esc(lines) + '</textarea>',
         'One per line: TABLE.COLUMN, a table, a screen ID, a field ID or a job. The columns and fields of mappings made for this CR count too, without listing them here.') +
@@ -5682,7 +5753,7 @@
       n.key = String(f.key.value || '').trim().toUpperCase();
       n.id = c.id || n.key;
       n.title = f.title.value.trim();
-      n.release = f.release.value;
+      n.release = locked ? c.release : f.release.value;
       n.link = f.link.value.trim();
       var objs = readObjects(f.objects.value);
       n.objects = objs.keys;
@@ -5742,7 +5813,7 @@
     var live = r.status === 'Live';
     var rows = crs.map(function (c) {
       var maps = model.crMappings(mappings(), c.key);
-      var objs = model.crObjectKeys(c, mappings());
+      var objs = model.crObjectKeys(c, mappings(), config());
       return '<tr data-test="cr-row" data-cr="' + esc(c.key) + '"><td><a class="dmh-link dmh-mono" href="' + ui.href('cr', c.key) + '">' + esc(c.key) + '</a></td>' +
         '<td>' + esc(c.title || '') + '</td><td>' + plural(maps.length, 'mapping') + '</td><td>' + plural(objs.length, 'object') + '</td></tr>';
     }).join('');
@@ -5800,12 +5871,20 @@
       }
       var r = model.get(config(), 'releases', c.release);
       var maps = model.crMappings(mappings(), c.key);
-      var keys = model.crObjectKeys(c, mappings());
+      var keys = model.crObjectKeys(c, mappings(), config());
       var listed = c.objects || [];
       var manage = canManage();
+      var saved = model.analyses(config(), { cr: c.key });
+      var fromAnalysis = [];
+      saved.forEach(function (a) { (a.objects || []).forEach(function (k) { if (fromAnalysis.indexOf(k) === -1) { fromAnalysis.push(k); } }); });
       var objs = keys.map(function (k) {
         return '<li data-test="cr-object"><span class="dmh-mono">' + esc(model.objectLabel(master(), config(), k)) + '</span> <span class="dmh-tag">' +
-          (listed.indexOf(k) !== -1 ? 'listed on the CR' : 'from a mapping') + '</span></li>';
+          (listed.indexOf(k) !== -1 ? 'listed on the CR' : fromAnalysis.indexOf(k) !== -1 ? 'from a saved analysis' : 'from a mapping') + '</span></li>';
+      }).join('');
+      var savedRows = saved.map(function (a) {
+        var n = ((a.result && a.result.rows) || []).length;
+        return '<li data-test="cr-analysis" data-analysis="' + esc(a.id) + '"><a class="dmh-link" href="' + ui.href('analysis', a.id) + '">' + esc(a.name) + '</a> ' +
+          '<span class="dmh-muted">' + plural(n, 'mapping') + ' affected · saved by ' + esc(a.savedBy || '') + ', ' + esc(ui.when(a.savedAt)) + '</span></li>';
       }).join('');
       var rows = maps.map(function (m) {
         return '<tr data-test="cr-mapping" data-map="' + esc(m.id) + '"><td><a class="dmh-link" href="' + ui.href('mapping', m.id) + '">' + esc(m.field) + '</a>' +
@@ -5821,7 +5900,8 @@
         (keys.length ? '<button type="button" class="dmh-btn" data-act="impact" data-test="cr-impact">Impact analysis for this CR</button>' : '') + '</div></div>' +
         '<div class="dmh-two"><div class="dmh-card" data-test="cr-objects-card"><h2>Objects this CR changes <span class="dmh-count">' + keys.length + '</span></h2>' +
         (objs ? '<ul class="dmh-plain">' + objs + '</ul>' : '<p class="dmh-empty">None listed and no mapping made for it yet. Go live of its release flags nothing for this CR.</p>') + '</div>' +
-        '<div class="dmh-card" data-test="cr-analyses"><h2>Saved impact analyses</h2><p class="dmh-empty">None saved for this CR yet.</p></div></div>' +
+        '<div class="dmh-card" data-test="cr-analyses"><h2>Saved impact analyses <span class="dmh-count">' + saved.length + '</span></h2>' +
+        (savedRows ? '<ul class="dmh-plain">' + savedRows + '</ul>' : '<p class="dmh-empty">None saved for this CR yet. In Impact analysis, use Save this analysis and link it to ' + esc(c.key) + '.</p>') + '</div></div>' +
         '<div class="dmh-card"><h2>Mappings created or changed for it <span class="dmh-count">' + maps.length + '</span></h2>' +
         (rows ? '<table class="dmh-table" data-test="cr-mappings"><thead><tr><th>Mapping</th><th>Status</th><th>Version</th></tr></thead><tbody>' + rows + '</tbody></table>'
           : '<p class="dmh-empty">No mapping names this CR yet. Pick it as Linked CR in the mapping wizard.</p>') + '</div>';
@@ -6053,7 +6133,12 @@
  * checklist) and Operations (portal screens, when it shows, a draft message).
  * Only recorded mappings are checked, and the live version of each.
  *
- * Address: #dmh:impact, #dmh:impact/<mapping id> (start from that mapping's columns).
+ * An analysis can be saved with a name and a link to a CR, release or
+ * incident (FR-25; US-21): it keeps its result as it was, and Re-run shows
+ * the current one.
+ *
+ * Address: #dmh:impact, #dmh:impact/<mapping id> (start from that mapping's columns),
+ * #dmh:analysis/<saved analysis id>.
  */
 (function (DMH) {
   'use strict';
@@ -6174,6 +6259,74 @@
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 0);
   }
 
+  /* ---- Saved analyses (FR-25; US-21) ---- */
+
+  function saveBar() {
+    return '<div class="dmh-form-actions dmh-save-bar"><span class="dmh-muted">Keep this result on record, linked to a CR, a release or an incident.</span>' +
+      '<button type="button" class="dmh-btn dmh-primary" data-act="save" data-write data-test="save-analysis">Save this analysis</button></div>';
+  }
+
+  function savedList() {
+    var list = model.analyses(config()).slice(0, 10);
+    if (!list.length) { return ''; }
+    return '<div class="dmh-card" data-test="saved-analyses"><h2>Saved analyses</h2><table class="dmh-table"><thead><tr><th>Name</th><th>Linked to</th>' +
+      '<th>Mappings affected</th><th>Saved</th></tr></thead><tbody>' + list.map(function (a) {
+        return '<tr data-test="saved-row" data-analysis="' + esc(a.id) + '"><td><a class="dmh-link" href="' + ui.href('analysis', a.id) + '">' + esc(a.name) + '</a></td>' +
+          '<td>' + esc(model.linkText(config(), a) || '—') + '</td><td>' + ((a.result && a.result.rows) || []).length + '</td>' +
+          '<td>' + esc((a.savedBy || '') + ', ' + ui.when(a.savedAt)) + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+
+  function linkFields(kind, id, cr) {
+    var crs = model.crs(config());
+    var rels = model.releases(config());
+    var radios = model.LINK_KINDS.map(function (k) {
+      return '<label class="dmh-choice"><input type="radio" name="linkKind" value="' + k.id + '"' + (k.id === kind ? ' checked' : '') + ' data-link-kind> ' + esc(k.label) + '</label>';
+    }).join('');
+    return '<div class="dmh-row" data-row="linkKind"><span class="dmh-label">Link it to</span>' + radios + '</div>' +
+      '<div data-link="cr"' + (kind === 'cr' ? '' : ' hidden') + '>' + ui.row('CR *', 'linkCr', '<select name="linkCr"><option value="">Choose CR</option>' + crs.map(function (c) {
+        return '<option value="' + esc(c.key) + '"' + (c.key === (kind === 'cr' ? id : cr) ? ' selected' : '') + '>' + esc(c.key + (c.title ? ' · ' + c.title : '')) + '</option>';
+      }).join('') + '</select>', crs.length ? '' : 'No CRs registered yet: add them on Releases & CRs.') + '</div>' +
+      '<div data-link="release"' + (kind === 'release' ? '' : ' hidden') + '>' + ui.row('Release *', 'linkRelease', '<select name="linkRelease"><option value="">Choose release</option>' + rels.map(function (r) {
+        return '<option value="' + esc(r.id) + '"' + (kind === 'release' && r.id === id ? ' selected' : '') + '>' + esc(r.name) + '</option>';
+      }).join('') + '</select>') + '</div>' +
+      '<div data-link="incident"' + (kind === 'incident' ? '' : ' hidden') + '>' + ui.row('Incident *', 'linkIncident', '<input name="linkIncident" value="' + esc(kind === 'incident' ? id : '') + '" placeholder="e.g. INC-20431" autocomplete="off">') + '</div>';
+  }
+
+  function saveAnalysis(chosen, label, res) {
+    var s = st();
+    var change = model.changeType(s.change);
+    var kind = s.cr ? 'cr' : '';
+    ui.modal('Save this analysis', '<form class="dmh-form" novalidate>' +
+      ui.row('Name *', 'name', '<input name="name" value="' + esc(change.label + ': ' + label) + '" autocomplete="off">') +
+      linkFields(kind, s.cr || '', s.cr) +
+      '<p class="dmh-hint">The result is kept as it is now. Later changes to mappings do not change it; Re-run shows the current result.</p></form>', [
+      { label: 'Save', act: 'ok', primary: true }, { label: 'Cancel', act: 'cancel' }
+    ], function (act, dlg) {
+      if (act !== 'ok') { return true; }
+      var f = dlg.querySelector('form');
+      var k = (f.querySelector('[name=linkKind]:checked') || {}).value || '';
+      var a = {
+        id: model.newId('IA', function (id) { return !!model.get(config(), 'analyses', id); }),
+        name: f.name.value.trim(),
+        link: k ? { kind: k, id: k === 'cr' ? f.linkCr.value : k === 'release' ? f.linkRelease.value : f.linkIncident.value.trim() } : null,
+        objects: chosen.map(function (o) { return o.key; }),
+        change: s.change, newType: s.change === 'type' ? s.newType : '',
+        result: model.analysisSnapshot(res),
+        savedBy: state.user, savedAt: new Date().toISOString()
+      };
+      if (!a.link) { delete a.link; }
+      if (!ui.showErrors(f, model.checkAnalysis(config(), a))) { return false; }
+      var where = model.linkText(config(), a);
+      return ui.save('config', [ui.put('analyses', a)], 'Analysis saved' + (where ? ' · linked to ' + where : ''));
+    });
+    var d = state.root.querySelector('dialog.dmh-dialog');
+    d.onchange = function (e) {
+      if (!e.target.hasAttribute('data-link-kind')) { return; }
+      d.querySelectorAll('[data-link]').forEach(function (el) { el.hidden = el.getAttribute('data-link') !== e.target.value; });
+    };
+  }
+
   screens.impact = {
     render: function (main, route) {
       var s = st();
@@ -6216,7 +6369,7 @@
       var body = '';
       if (res && res.nothing) {
         body = '<div class="dmh-card" data-test="results"><p class="dmh-note" data-test="nothing"><b>Nothing recorded depends on ' + esc(label) + '.</b> ' +
-          'Only recorded mappings are checked: something not yet recorded in the hub may still use it.</p></div>';
+          'Only recorded mappings are checked: something not yet recorded in the hub may still use it.</p>' + saveBar() + '</div>';
       } else if (res) {
         var tabs = VIEWS.map(function (v) {
           return '<button type="button" class="dmh-tab' + (v.id === s.view ? ' dmh-tab-on' : '') + '" data-view="' + v.id + '" data-test="view-' + v.id + '">' + esc(v.label) + '</button>';
@@ -6226,11 +6379,11 @@
           '<h2 data-test="headline">' + res.rows.length + ' mapping' + (res.rows.length > 1 ? 's' : '') + ' affected by ' + esc(change.verb) + ' ' + esc(label) + '</h2>' +
           '<p class="dmh-muted" data-test="effect">' + esc(change.effect.charAt(0).toUpperCase() + change.effect.slice(1)) + '.' +
           (res.portal.length ? ' ' + res.portal.length + ' portal screen' + (res.portal.length > 1 ? 's' : '') + ' affected.' : ' No portal screen affected.') + '</p>' +
-          '<div class="dmh-tabs dmh-impact-views" data-test="views">' + tabs + '</div><div data-test="view" data-view="' + esc(s.view) + '">' + view + '</div></div>';
+          '<div class="dmh-tabs dmh-impact-views" data-test="views">' + tabs + '</div><div data-test="view" data-view="' + esc(s.view) + '">' + view + '</div>' + saveBar() + '</div>';
       } else {
         body = '<div class="dmh-placeholder" data-test="impact-empty"><p>Choose what is changing to see what depends on it.</p></div>';
       }
-      main.innerHTML = head + form + body;
+      main.innerHTML = head + form + body + savedList();
 
       var pick = main.querySelector('[data-test=pick]');
       function addPicked() {
@@ -6247,7 +6400,7 @@
           // US-19 AC-3: the CR's objects (listed, and from its mappings) become the start list.
           var c = model.crOf(config(), fc.value);
           s.cr = c ? c.key : '';
-          if (c) { s.keys = model.crObjectKeys(c, mappings()); s.unmatched = []; s.from = null; }
+          if (c) { s.keys = model.crObjectKeys(c, mappings(), config()); s.unmatched = []; s.from = null; }
           DMH.app.render();
         };
       }
@@ -6268,6 +6421,7 @@
             .filter(function (l) { return l && !add(l); });
           DMH.app.render();
         }
+        if (act === 'save') { saveAnalysis(chosen, label, res); }
         if (act === 'export') { download('impact-checklist.csv', model.checklistCsv(res)); ui.toast('Test checklist downloaded'); }
         if (act === 'copy-message') {
           var text = main.querySelector('[data-test=message]').value;
@@ -6275,6 +6429,68 @@
           if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(text).then(function () { ui.toast('Message copied'); }, function () { ui.toast('Select the text and copy it', true); });
           } else { ui.toast('Select the text and copy it', true); }
+        }
+      };
+    }
+  };
+  /* One saved analysis, as it was saved (US-21 AC-2). Address: #dmh:analysis/<id>. */
+  screens.analysis = {
+    nav: 'impact',
+    render: function (main, route) {
+      var a = model.get(config(), 'analyses', route.id);
+      if (!a) {
+        main.innerHTML = '<div class="dmh-placeholder" data-test="not-found"><h2>Saved analysis ' + esc(route.id || '') + ' not found</h2>' +
+          '<p><a class="dmh-link" href="' + ui.href('impact') + '">Impact analysis</a></p></div>';
+        return;
+      }
+      if (!state.analysisView || state.analysisView.id !== a.id) { state.analysisView = { id: a.id, view: 'ba' }; }
+      var v = state.analysisView;
+      var res = model.clone(a.result || { rows: [], owners: [], portal: [], jobs: [], retest: [], nothing: true });
+      res.change = model.changeType(a.change);
+      var labels = (a.objects || []).map(function (k) { return model.objectLabel(master(), config(), k); });
+      var label = startLabel(labels.map(function (l) { return { label: l }; }));
+      var l = a.link || {};
+      var linkHtml = l.kind === 'cr' ? '<a class="dmh-link" href="' + ui.href('cr', l.id) + '" data-test="analysis-link">' + esc(l.id) + '</a>'
+        : '<span data-test="analysis-link">' + esc(model.linkText(config(), a) || 'nothing') + '</span>';
+      var mayDelete = state.canWrite !== false && (String(a.savedBy || '').toLowerCase() === String(state.user).toLowerCase() || state.isAdmin);
+      var tabs = VIEWS.map(function (x) {
+        return '<button type="button" class="dmh-tab' + (x.id === v.view ? ' dmh-tab-on' : '') + '" data-view="' + x.id + '" data-test="view-' + x.id + '">' + esc(x.label) + '</button>';
+      }).join('');
+      var view = res.nothing ? '<p class="dmh-note" data-test="nothing">Nothing recorded depended on ' + esc(label) + ' when it was saved.</p>'
+        : v.view === 'dev' ? devView(res) : v.view === 'ops' ? opsView(res, label) : baView(res);
+      main.innerHTML = '<div class="dmh-card dmh-maphead" data-test="analysis-head"><div>' +
+        '<div class="dmh-eyebrow"><a class="dmh-link" href="' + ui.href('impact') + '">Impact analysis</a> · saved analysis</div>' +
+        '<h1 data-test="analysis-name">' + esc(a.name) + '</h1>' +
+        '<p class="dmh-muted">Linked to ' + linkHtml + ' · saved by ' + esc(a.savedBy || '') + ', ' + esc(ui.when(a.savedAt)) + '</p>' +
+        '<p>' + esc(res.change.label) + (a.newType ? ' to ' + esc(a.newType) : '') + ' of ' + labels.map(function (x) { return '<span class="dmh-mono">' + esc(x) + '</span>'; }).join(', ') + '</p></div>' +
+        '<div class="dmh-head-actions"><button type="button" class="dmh-btn dmh-primary" data-act="rerun" data-test="rerun">Re-run</button>' +
+        (mayDelete ? '<button type="button" class="dmh-btn dmh-danger" data-act="delete" data-write data-test="delete-analysis">Delete</button>' : '') + '</div></div>' +
+        '<div class="dmh-note" data-test="frozen-note">This is the result as it was saved. Mappings changed since then are not in it: Re-run shows the current result.</div>' +
+        '<div class="dmh-card" data-test="results"><h2 data-test="headline">' + res.rows.length + ' mapping' + (res.rows.length === 1 ? '' : 's') + ' affected</h2>' +
+        (res.nothing ? '' : '<div class="dmh-tabs dmh-impact-views" data-test="views">' + tabs + '</div>') +
+        '<div data-test="view" data-view="' + esc(v.view) + '">' + view + '</div></div>';
+      main.onclick = function (e) {
+        var t = e.target.closest('[data-view]');
+        if (t && t.tagName === 'BUTTON') { v.view = t.getAttribute('data-view'); DMH.app.render(); return; }
+        var b = e.target.closest('[data-act]');
+        if (!b || b.disabled) { return; }
+        var act = b.getAttribute('data-act');
+        if (act === 'rerun') {
+          state.impact = { keys: (a.objects || []).slice(), change: a.change, newType: a.newType || '', view: v.view, unmatched: [], from: null,
+            cr: l.kind === 'cr' ? l.id : '' };
+          ui.go('impact');
+        }
+        if (act === 'export') { download('impact-checklist.csv', model.checklistCsv(res)); ui.toast('Test checklist downloaded'); }
+        if (act === 'copy-message') {
+          var text = main.querySelector('[data-test=message]').value;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(function () { ui.toast('Message copied'); }, function () { ui.toast('Select the text and copy it', true); });
+          } else { ui.toast('Select the text and copy it', true); }
+        }
+        if (act === 'delete') {
+          ui.confirm('Delete this saved analysis?', '<p>' + esc(a.name) + ' is removed' + (l.kind ? ' from ' + esc(model.linkText(config(), a)) : '') + '. This cannot be undone.</p>', 'Delete', 'Cancel', true)
+            .then(function (ok) { return ok && ui.save('config', [ui.del('analyses', a)], 'Saved analysis deleted'); })
+            .then(function (done) { if (done) { ui.go('impact'); } });
         }
       };
     }

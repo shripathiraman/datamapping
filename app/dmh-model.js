@@ -1014,12 +1014,18 @@
   };
 
   /**
-   * The objects a CR changes (FR-35): the ones listed on it, and the columns
+   * The objects a CR changes (FR-35): the ones listed on it, the start objects
+   * of analyses saved for it (with the config file given), and the columns
    * and fields of the mappings created or changed for it (their proposed
    * version, which is what the CR brings). Keys, no repeats.
    */
-  model.crObjectKeys = function (cr, mapDoc) {
+  model.crObjectKeys = function (cr, mapDoc, configDoc) {
     var out = (cr.objects || []).slice();
+    if (configDoc) {
+      model.analyses(configDoc, { cr: cr.key }).forEach(function (a) {
+        (a.objects || []).forEach(function (k) { if (out.indexOf(k) === -1) { out.push(k); } });
+      });
+    }
     model.crMappings(mapDoc, cr.key).forEach(function (m) {
       var w = m.pending && lower(m.pending.cr) === lower(cr.key) ? model.proposed(m) : m;
       model.mappingObjectKeys(w).forEach(function (k) { if (out.indexOf(k) === -1) { out.push(k); } });
@@ -1073,7 +1079,9 @@
   model.goLivePreview = function (release, configDoc, mapDoc, master) {
     var crs = model.crs(configDoc, release.id);
     var keys = [];
-    crs.forEach(function (c) { model.crObjectKeys(c, mapDoc).forEach(function (k) { if (keys.indexOf(k) === -1) { keys.push(k); } }); });
+    function add(k) { if (keys.indexOf(k) === -1) { keys.push(k); } }
+    crs.forEach(function (c) { model.crObjectKeys(c, mapDoc, configDoc).forEach(add); });
+    model.analyses(configDoc, { release: release.id }).forEach(function (a) { (a.objects || []).forEach(add); });
     var crKeys = crs.map(function (c) { return c.key; });
     var objs = keys.map(keyObject).filter(Boolean);
     var flagged = model.list(mapDoc, 'mappings').filter(function (m) {
@@ -1446,6 +1454,65 @@
     });
     res.portal.forEach(function (p) { out.push([q('Portal screen to check'), q(p.screen + ' ' + p.screenName), q(p.fields.join('; ')), ''].join(',')); });
     return out.join('\r\n') + '\r\n';
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Saved impact analyses (FR-25; US-21)                                 */
+  /* ------------------------------------------------------------------ */
+
+  /*
+   * Saved in the config file (collection "analyses"), beside the releases and
+   * CRs they link to. Each keeps its start objects and type of change, to
+   * re-run it, and a copy of its result as it was when saved (US-21 AC-2).
+   * Its objects count as objects of the linked CR or release at Go live (FR-35).
+   */
+  model.LINK_KINDS = [
+    { id: '', label: 'Nothing' }, { id: 'cr', label: 'A CR' }, { id: 'release', label: 'A release' }, { id: 'incident', label: 'An incident' }
+  ];
+
+  /** The result as kept on a saved analysis: no mapping records, only what the views show. */
+  model.analysisSnapshot = function (res) {
+    return {
+      direction: res.direction, change: res.change.id,
+      rows: res.rows.map(function (r) {
+        return { m: { id: r.m.id, field: r.m.field }, status: r.status, domain: r.domain, owner: r.owner,
+          via: r.via.map(function (v) { return { object: v.object, how: v.how, layer: v.layer }; }),
+          layers: clone(r.layers), dev: clone(r.dev), mismatches: r.mismatches };
+      }),
+      owners: clone(res.owners), portal: clone(res.portal), jobs: clone(res.jobs), retest: clone(res.retest),
+      mismatchCount: res.mismatchCount, nothing: res.nothing
+    };
+  };
+
+  /** Save form check: a name, and the CR or release it links to must exist; an incident needs its reference. */
+  model.checkAnalysis = function (configDoc, a) {
+    var e = {};
+    if (!String(a.name || '').trim()) { e.name = 'Name the analysis'; }
+    var l = a.link || {};
+    if (l.kind === 'cr' && !model.crOf(configDoc, l.id)) { e.linkCr = 'Choose the CR'; }
+    if (l.kind === 'release' && !model.get(configDoc, 'releases', l.id)) { e.linkRelease = 'Choose the release'; }
+    if (l.kind === 'incident' && !String(l.id || '').trim()) { e.linkIncident = 'Enter the incident reference'; }
+    return e;
+  };
+
+  /** Saved analyses, newest first; only those linked to a CR key or release id when given. */
+  model.analyses = function (configDoc, filter) {
+    filter = filter || {};
+    return model.list(configDoc, 'analyses').filter(function (a) {
+      var l = a.link || {};
+      if (filter.cr) { return l.kind === 'cr' && lower(l.id) === lower(filter.cr); }
+      if (filter.release) { return l.kind === 'release' && l.id === filter.release; }
+      return true;
+    }).sort(function (a, b) { return String(a.savedAt || '') < String(b.savedAt || '') ? 1 : -1; });
+  };
+
+  /** "CR-2481", "Release R25.3", "Incident INC-123" or "". */
+  model.linkText = function (configDoc, a) {
+    var l = (a && a.link) || {};
+    if (l.kind === 'cr') { return l.id; }
+    if (l.kind === 'release') { var r = model.get(configDoc, 'releases', l.id); return 'Release ' + (r ? r.name : l.id); }
+    if (l.kind === 'incident') { return 'Incident ' + l.id; }
+    return '';
   };
 
   /* ------------------------------------------------------------------ */
