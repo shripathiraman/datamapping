@@ -156,7 +156,7 @@ The [Data model](https://claude.ai/artifact/NayNNDGvv87BfRPewcUgme#artboard-Data
 - FR-7: Filters: domain, "Search in" layer (every layer, Application DB, DWH, Extraction, Screens & navigation) and status chips with counts (Complete, Has gaps, Needs re-check, In review, Draft, Requested).
 - FR-8: Each result is one row: business field, status, domain, mapping ID, last verified release, and a strip of lineage chips coloured by layer (App A screen, App DB, DWH, Extraction, Portal screen), with "+n" when a layer holds more than two items. Expanding a row shows its screens and rules and an "Open full lineage" link.
 - FR-9: When nothing matches, the screen says so and offers "Add one mapping" and "Import from Excel".
-- FR-10: **Export to Excel** exports the current result list with one row per mapping and one column per layer.
+- FR-10: **Export to Excel** exports the current result list with one row per mapping and one column per layer. Built (11 Dec 2026): every result of the current search, domain, layer and status filters (not only the rows shown), as a one-sheet .xlsx written by `dmh-xlsx.js`, all cells as text, formatting only on the header row. Browse fields exports the rows of the chosen chip the same way.
 
 #### Mapping detail (screen 2)
 
@@ -209,7 +209,7 @@ The [Data model](https://claude.ai/artifact/NayNNDGvv87BfRPewcUgme#artboard-Data
 #### Browse all fields (screen 6) and coverage
 
 - FR-32: A source switch (Portal screens, Application A screens, Application DB, DWH, Extraction) shows the menu tree or table list on the left with "n fields · m not mapped" per item, and on the right every field or column of the chosen screen or table with "Used as", status, and its mapping, or a **Map it** button that opens the wizard with that field filled in. Status filter chips include **Not mapped** and **Technical**. Each screen or table shows "% of fields traced end to end". The list exports to Excel.
-- FR-32a: A column in the table register can be marked **Technical** (like a Technical screen field): Browse fields lists it but it is not counted in "n columns · m not mapped" or in "% traced end to end". A field or column counts as mapped when any mapping uses it, whatever its status; it counts as traced end to end only when a mapping that uses it is Complete. Map it on a column opens the wizard with that column filled in (step 2 for Application DB and DWH, step 3 for Extraction). The Excel export of the list comes with US-06. (11 Dec 2026)
+- FR-32a: A column in the table register can be marked **Technical** (like a Technical screen field): Browse fields lists it but it is not counted in "n columns · m not mapped" or in "% traced end to end". A field or column counts as mapped when any mapping uses it, whatever its status; it counts as traced end to end only when a mapping that uses it is Complete. Map it on a column opens the wizard with that column filled in (step 2 for Application DB and DWH, step 3 for Extraction). The Excel export of the list is built with US-06 (FR-10). (11 Dec 2026)
 - FR-33: The **coverage dashboard** shows, for the current release: mappings recorded (with change this month), portal fields traced as a share of the portal field inventory, fields not mapped at all, mappings with gaps, needs re-check, draft or in review (and how many wait for the current user). Coverage by domain is a stacked bar (Complete, Has gaps, Needs re-check, Draft / review); clicking a domain lists its open gaps. A table lists portal screens with "columns traced back n of m". Recent activity lists the last 10 changes. Technical fields are not counted.
 
 #### Status, releases and my work
@@ -488,4 +488,5 @@ Durations are estimates for one developer plus a BA; they become dates at kick-o
 | 0.7 | 2026-12-11 | Shripathi Raman R | FR-32a: a column can be marked Technical in the table register; Browse fields built, its Excel export comes with US-06 |
 | 0.8 | 2026-12-11 | Shripathi Raman R | FR-35a: releases and CRs in the config file; Go live freezes the CRs' objects and flags by calculation, not by writing to mappings; change managers named in Admin settings |
 | 0.9 | 2026-12-11 | Shripathi Raman R | FR-25a: saved impact analyses in the config file with a copy of their result; their objects count at Go live; CRs of a live release stay in it |
+| 0.10 | 2026-12-11 | Shripathi Raman R | FR-10: Export to Excel built for Search and Browse fields (.xlsx, all filtered rows, header row only) |
 | 0.1 | 2026-12-08 | Shripathi Raman R | Initial draft from the design canvas and the design discussion of 23 Nov to 1 Dec 2026; adds My work and Releases & CRs (agreed in principle 1 Dec), Admin settings, record-level merge on save |

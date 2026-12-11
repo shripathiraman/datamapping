@@ -92,6 +92,7 @@ def _(app):
     check(app.text("[data-test=analysis-name]") == "Called amount to 4 decimals", app.text("[data-test=analysis-name]"))
     check("Unfunded commitment (old name)" in app.text("[data-test=results]"), "the saved result, not today's")
     check("as it was saved" in app.text("[data-test=frozen-note]"), "note")
+    check(app.text("[data-test=direction]").lower() == "downstream", "direction shown (Codex on PR 20)")
     check(app.text("[data-test=analysis-link]") == "CR-2550", app.text("[data-test=analysis-link]"))
     check("dmh-nav-on" in app.page.get_attribute("[data-nav=impact]", "class"), "Impact analysis highlighted")
     app.page.click("[data-test=rerun]")

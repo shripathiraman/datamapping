@@ -410,6 +410,7 @@
         widths: head.map(function (h) { return Math.max(14, Math.min(40, h.length + 6)); }) }) },
       { name: LISTS, xml: sheetXml(listRows, { header: true, widths: lists.map(function () { return 32; }) }) }
     ];
+    if (spec.plain) { sheets.pop(); }   // an export: one sheet, no lists
     if (helpRows.length) { sheets.push({ name: 'How to fill', xml: sheetXml(helpRows, { widths: [110] }) }); }
 
     var files = [
@@ -441,6 +442,14 @@
       { name: 'xl/styles.xml', text: STYLES }
     ].concat(sheets.map(function (s, i) { return { name: 'xl/worksheets/sheet' + (i + 1) + '.xml', text: s.xml }; }));
     return X.zip(files);
+  };
+
+  /**
+   * A plain one-sheet .xlsx (US-06): a header row and the rows as text, so
+   * IDs and codes keep their leading zeros. Formatting is the header row only.
+   */
+  X.table = function (sheet, rows) {
+    return X.template({ sheet: sheet, rows: rows, lists: [], plain: true });
   };
 
   if (typeof module !== 'undefined' && module.exports) {

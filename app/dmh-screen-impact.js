@@ -342,7 +342,8 @@
         '<div class="dmh-head-actions"><button type="button" class="dmh-btn dmh-primary" data-act="rerun" data-test="rerun">Re-run</button>' +
         (mayDelete ? '<button type="button" class="dmh-btn dmh-danger" data-act="delete" data-write data-test="delete-analysis">Delete</button>' : '') + '</div></div>' +
         '<div class="dmh-note" data-test="frozen-note">This is the result as it was saved. Mappings changed since then are not in it: Re-run shows the current result.</div>' +
-        '<div class="dmh-card" data-test="results"><h2 data-test="headline">' + res.rows.length + ' mapping' + (res.rows.length === 1 ? '' : 's') + ' affected</h2>' +
+        '<div class="dmh-card" data-test="results">' + (res.direction ? '<div class="dmh-eyebrow" data-test="direction">' + esc(res.direction) + '</div>' : '') +
+        '<h2 data-test="headline">' + res.rows.length + ' mapping' + (res.rows.length === 1 ? '' : 's') + ' affected</h2>' +
         (res.nothing ? '' : '<div class="dmh-tabs dmh-impact-views" data-test="views">' + tabs + '</div>') +
         '<div data-test="view" data-view="' + esc(v.view) + '">' + view + '</div></div>';
       main.onclick = function (e) {

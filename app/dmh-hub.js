@@ -1606,6 +1606,54 @@
 
   /* Node export for the automated tests. */
   /* ------------------------------------------------------------------ */
+  /* Export to Excel (FR-10, FR-32; US-06)                                */
+  /* ------------------------------------------------------------------ */
+
+  function colText(i) {
+    var extra = i.usedAs === 'Join key' && i.joinsTo ? '= ' + i.joinsTo.name
+      : i.usedAs === 'Filter' ? i.condition : i.usedAs || i.transform || '';
+    var rule = i.rule && i.rule !== i.transform ? i.rule : '';
+    return i.name + (extra || rule ? ' (' + [extra, rule].filter(Boolean).join(': ') + ')' : '');
+  }
+  function fieldText(i) { return (i.appName ? i.appName + ': ' : '') + i.name; }
+
+  /** Search results as rows for Excel (US-06 AC-1): a header, then one row per mapping with one column per layer. */
+  model.searchExport = function (entries) {
+    var head = ['Mapping ID', 'Business field', 'Status', 'Domain', 'Last verified release', 'CR',
+      'Source application screens', 'Application DB', 'DWH DB', 'Extraction', 'Portal screens'];
+    return [head].concat(entries.map(function (e) {
+      var l = e.lineage;
+      return [e.m.id, e.m.field, e.status === 'Gap' ? 'Has gaps' : e.status, e.domainName, e.m.verifiedRelease || '', e.m.cr || '',
+        l.sourceScreens.map(fieldText).join('; '), l.app.map(colText).join('; '), l.dwh.map(colText).join('; '),
+        e.m.notExtracted ? 'Not extracted yet' : l.ext.map(colText).join('; '), l.portalScreens.map(fieldText).join('; ')];
+    }));
+  };
+
+  /** The words of a browse row's status, as the screen shows them. */
+  model.browseStatus = function (r) {
+    var top = r.mappings[0] ? r.mappings[0].status : '';
+    if (r.group === 'technical') { return 'Technical'; }
+    if (r.group === 'notMapped') { return 'Not mapped'; }
+    if (top === 'Needs re-check') { return 'Needs re-check'; }
+    if (r.group === 'complete') { return 'Traced'; }
+    if (r.group === 'gap') { return 'Has gaps'; }
+    return top === 'Returned' ? 'Returned' : model.statusChip(top);
+  };
+
+  /** Browse rows (already filtered by the chip) as rows for Excel (US-06 AC-2). */
+  model.browseExport = function (rows, source) {
+    var maps = function (r) { return r.mappings.map(function (m) { return m.id + ' ' + m.field; }).join('; '); };
+    if (source.kind === 'screens') {
+      return [['#', 'Field', 'Kind', 'Status', 'Mappings']].concat(rows.map(function (r) {
+        return [r.position == null ? '' : String(r.position), r.name, r.kind || '', model.browseStatus(r), maps(r)];
+      }));
+    }
+    return [['Column', 'Data type', 'Key', 'Used as', 'Status', 'Mappings']].concat(rows.map(function (r) {
+      return [r.name, r.type || '', r.key ? 'Y' : '', r.usedAs || '', model.browseStatus(r), maps(r)];
+    }));
+  };
+
+  /* ------------------------------------------------------------------ */
   /* Browse every field and find what is not mapped (FR-32; US-25)        */
   /* ------------------------------------------------------------------ */
 
@@ -2727,6 +2775,7 @@
         widths: head.map(function (h) { return Math.max(14, Math.min(40, h.length + 6)); }) }) },
       { name: LISTS, xml: sheetXml(listRows, { header: true, widths: lists.map(function () { return 32; }) }) }
     ];
+    if (spec.plain) { sheets.pop(); }   // an export: one sheet, no lists
     if (helpRows.length) { sheets.push({ name: 'How to fill', xml: sheetXml(helpRows, { widths: [110] }) }); }
 
     var files = [
@@ -2758,6 +2807,14 @@
       { name: 'xl/styles.xml', text: STYLES }
     ].concat(sheets.map(function (s, i) { return { name: 'xl/worksheets/sheet' + (i + 1) + '.xml', text: s.xml }; }));
     return X.zip(files);
+  };
+
+  /**
+   * A plain one-sheet .xlsx (US-06): a header row and the rows as text, so
+   * IDs and codes keep their leading zeros. Formatting is the header row only.
+   */
+  X.table = function (sheet, rows) {
+    return X.template({ sheet: sheet, rows: rows, lists: [], plain: true });
   };
 
   if (typeof module !== 'undefined' && module.exports) {
@@ -3268,6 +3325,30 @@
   /** A change for ui.save: delete a record. */
   ui.del = function (coll, record) {
     return { coll: coll, id: record.id, op: 'delete', baseRev: record.rev || 0 };
+  };
+
+  /** Download bytes or text as a file (exports, templates). */
+  ui.download = function (name, data, mime) {
+    var blob = new Blob([data], { type: mime || 'application/octet-stream' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 0);
+  };
+
+  /** Export rows (header first) as an .xlsx file (US-06). */
+  ui.exportXlsx = function (name, sheet, rows) {
+    ui.download(name, DMH.xlsx.table(sheet, rows), DMH.xlsx.MIME);
+    ui.toast('Exported ' + (rows.length - 1) + ' row' + (rows.length === 2 ? '' : 's') + ' to ' + name);
+  };
+
+  /** Today as yyyy-mm-dd, for file names. */
+  ui.today = function () {
+    var d = new Date();
+    function two(n) { return n < 10 ? '0' + n : '' + n; }
+    return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate());
   };
 
   /* ------------------------------------------------------------------ */
@@ -5242,14 +5323,15 @@
       }).join('');
     var shown = r.rows.slice(0, o.limit || PAGE);
     var list = r.rows.length
-      ? '<p class="dmh-muted" data-test="result-count">' + r.rows.length + ' mapping' + (r.rows.length === 1 ? '' : 's') + '</p><ul class="dmh-results" data-test="results">' +
+      ? '<div class="dmh-list-head"><p class="dmh-muted" data-test="result-count">' + r.rows.length + ' mapping' + (r.rows.length === 1 ? '' : 's') + '</p>' +
+        '<button type="button" class="dmh-btn" data-act="export" data-test="export">Export to Excel</button></div><ul class="dmh-results" data-test="results">' +
         shown.map(rowHtml).join('') + '</ul>' +
         (r.rows.length > shown.length ? '<p class="dmh-muted" data-test="more-results">Showing the first ' + shown.length + '. Type more to narrow the list, or ' +
           '<button type="button" class="dmh-link" data-act="show-more">show ' + Math.min(PAGE, r.rows.length - shown.length) + ' more</button>.</p>' : '')
       : '<div class="dmh-placeholder" data-test="no-results"><h2>' + (o.q ? 'No mapping matches ' + esc(o.q) : 'No mapping matches these filters') + '</h2>' +
         '<p>Record it, or bring many in at once.</p><div class="dmh-inline">' +
         '<a class="dmh-btn dmh-primary" href="' + ui.href('edit', 'new') + '" data-test="add-one" data-write>Add one mapping</a>' +
-        '<button type="button" class="dmh-btn" disabled title="Coming in a later increment" data-test="import">Import from Excel</button></div></div>';
+        '<a class="dmh-btn" href="' + ui.href('import') + '" data-test="import" data-write>Import from Excel</a></div></div>';
     box.innerHTML = '<div class="dmh-schips" data-test="status-chips">' + chipsHtml + '</div>' + list;
     ui.applyReadOnly(box);
   }
@@ -5281,6 +5363,11 @@
       main.onclick = function (e) {
         var s = e.target.closest('[data-status]');
         if (s && s.classList.contains('dmh-schip')) { o.status = s.getAttribute('data-status'); o.limit = PAGE; results(box); return; }
+        if (e.target.closest('[data-act=export]')) {
+          // US-06 AC-1: every result of the current filters, not only the rows shown
+          ui.exportXlsx('dmh-search-' + ui.today() + '.xlsx', 'Search results', model.searchExport(model.search(index(), opts()).rows));
+          return;
+        }
         if (e.target.closest('[data-act=show-more]')) { o.limit = (o.limit || PAGE) + PAGE; results(box); return; }
         var t = e.target.closest('[data-act=toggle]');
         if (t) {
@@ -5305,7 +5392,8 @@
  * m not mapped". The chosen screen or table lists every field or column with
  * its kind or "Used as", its status and the mappings that use it, or a Map it
  * button that opens the wizard with that field already filled. Status chips
- * filter the list; Technical fields are listed but not counted.
+ * filter the list; Technical fields are listed but not counted. Export to
+ * Excel downloads the rows of the chosen chip (US-06).
  *
  * "All fields" and "all mapped fields" are different lists (1 Dec 2026): this
  * screen starts from the registers, so a field nobody mapped still shows.
@@ -5405,7 +5493,8 @@
       (item.path.length ? '<p class="dmh-muted">' + esc(item.path.join(' › ')) + '</p>' : '') +
       '<p data-test="browse-summary"><b data-test="traced-pct">' + c.tracedPct + '%</b> of ' + noun + 's traced end to end · ' + countsText(c, noun) +
       (c.technical ? ' · ' + c.technical + ' technical, not counted' : '') + '</p></div>' +
-      '<div class="dmh-head-actions"><a class="dmh-btn" href="' + ui.href(src.kind === 'screens' ? 'screens' : 'tables', item.id) + '" data-test="open-register">Open in ' +
+      '<div class="dmh-head-actions"><button type="button" class="dmh-btn" data-act="export" data-test="export">Export to Excel</button>' +
+      '<a class="dmh-btn" href="' + ui.href(src.kind === 'screens' ? 'screens' : 'tables', item.id) + '" data-test="open-register">Open in ' +
       (src.kind === 'screens' ? 'Screen registry' : 'Tables') + '</a></div></div>' +
       '<div class="dmh-tabs" data-test="browse-chips">' + chips + '</div>' +
       '<div class="dmh-scroll"><table class="dmh-table" data-test="browse-rows"><thead><tr>' + head + '<th>Status</th><th>Mapping</th></tr></thead><tbody>' +
@@ -5441,6 +5530,13 @@
       main.onclick = function (e) {
         var ch = e.target.closest('[data-chip]');
         if (ch) { s.chip = ch.getAttribute('data-chip'); DMH.app.render(); return; }
+        if (e.target.closest('[data-act=export]') && item) {
+          // US-06 AC-2: the rows of the chosen chip only
+          var shown = rows.filter(function (x) { return s.chip === 'all' || x.group === s.chip; });
+          var fname = String(item.id).replace(/[^A-Za-z0-9._-]+/g, '_');
+          ui.exportXlsx('dmh-browse-' + fname + '-' + ui.today() + '.xlsx', (src.kind === 'screens' ? 'Fields' : 'Columns'), model.browseExport(shown, src));
+          return;
+        }
         var b = e.target.closest('[data-act=map-it]');
         if (b && !b.disabled && item) {
           state.prefill = model.prefillMapping(master(), src, item.id, b.getAttribute('data-row'));
@@ -6466,7 +6562,8 @@
         '<div class="dmh-head-actions"><button type="button" class="dmh-btn dmh-primary" data-act="rerun" data-test="rerun">Re-run</button>' +
         (mayDelete ? '<button type="button" class="dmh-btn dmh-danger" data-act="delete" data-write data-test="delete-analysis">Delete</button>' : '') + '</div></div>' +
         '<div class="dmh-note" data-test="frozen-note">This is the result as it was saved. Mappings changed since then are not in it: Re-run shows the current result.</div>' +
-        '<div class="dmh-card" data-test="results"><h2 data-test="headline">' + res.rows.length + ' mapping' + (res.rows.length === 1 ? '' : 's') + ' affected</h2>' +
+        '<div class="dmh-card" data-test="results">' + (res.direction ? '<div class="dmh-eyebrow" data-test="direction">' + esc(res.direction) + '</div>' : '') +
+        '<h2 data-test="headline">' + res.rows.length + ' mapping' + (res.rows.length === 1 ? '' : 's') + ' affected</h2>' +
         (res.nothing ? '' : '<div class="dmh-tabs dmh-impact-views" data-test="views">' + tabs + '</div>') +
         '<div data-test="view" data-view="' + esc(v.view) + '">' + view + '</div></div>';
       main.onclick = function (e) {

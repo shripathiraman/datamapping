@@ -5,7 +5,7 @@ Starts a local web server on the app folder, opens tests/harness.html in
 headless Chrome (Playwright) with the fake Confluence of mock-env.js,
 and runs test functions registered with @test("US-xx AC-y ...").
 
-Needs: pip install playwright  (uses the installed Chrome, no download)
+Needs: pip install playwright openpyxl  (uses the installed Chrome, no download; openpyxl opens exported .xlsx files)
 """
 import http.server
 import json
