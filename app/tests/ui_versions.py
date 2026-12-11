@@ -2,7 +2,7 @@
 tests/ui_versions.py — browser tests of US-27, history and compare versions
 (FR-17, FR-40). Uses the sample data of make_dummy.py: MAP-009 has versions
 1 to 4 (v3 is "marked verified for R25.1"); v2 against v4 differs in
-description, extraction and portal screens.
+description, extraction (and its jobs) and portal screens.
 
 Run: python3 tests/ui_versions.py   (add a word to run only tests whose name has it)
 """
@@ -31,7 +31,7 @@ def _(app):
     check(app.page.query_selector("[data-test=compare-table]"), "the newest two are compared at first")
     choose(app, "cmpA", "2")
     choose(app, "cmpB", "4")
-    check(rows(app) == ["Description", "Extraction", "Portal screens"], rows(app))
+    check(rows(app) == ["Description", "Extraction", "Portal screens", "Extraction jobs"], rows(app))
     head = app.text("[data-test=compare-table] thead")
     check("Before (v2)" in head and "After (v4)" in head, head)
     first = app.text("[data-test=compare-row]")
