@@ -530,6 +530,35 @@ test('FR-28 to FR-31 Import: CSV quotes and semicolons, row checks, fix, batch, 
   ok(imp.rowsOf('mappings', [['Wrong', 'Header']]).error, 'wrong template');
 });
 
+test('FR-32 Browse: every field with its status, Not mapped and Technical, % traced; Map it prefill', function () {
+  var cfg = doc({});
+  var srcs = model.browseSources(cfg);
+  eq(srcs.map(function (x) { return x.id; }), ['app:DWA_PORTAL', 'app:APP_A', 'layer:APP_DB', 'layer:DWH', 'layer:EXTRACT'], 'portal screens first');
+  var master = doc({
+    screens: [{ id: 'S1', app: 'DWA_PORTAL', name: 'Commitments', navPath: ['Reports'] }],
+    screenFields: [{ id: 'S1-F1', screen: 'S1', label: 'Mapped', kind: 'Column', position: 1 },
+      { id: 'S1-F2', screen: 'S1', label: 'Gap', kind: 'Column', position: 2 },
+      { id: 'S1-F3', screen: 'S1', label: 'Nobody', kind: 'Column', position: 3 },
+      { id: 'S1-F4', screen: 'S1', label: 'Id', kind: 'Technical', position: 4 }],
+    tables: [COMMITMENT]
+  });
+  var draft = { id: 'MAP-1', field: 'Gap field', workflow: 'draft', app: [], dwh: [], ext: [], portalFields: ['S1-F2'] };
+  var maps = doc({ mappings: [draft] });
+  var idx = model.browseIndex(maps, master);
+  var rows = model.browseRows(idx, master, srcs[0], 'S1');
+  eq(rows.map(function (r) { return r.group; }), ['notMapped', 'progress', 'notMapped', 'technical']);
+  var c = model.browseCounts(rows);
+  eq([c.counted, c.notMapped, c.technical, c.tracedPct], [3, 2, 1, 0]);
+  var items = model.browseItems(idx, master, srcs[0]);
+  eq([items[0].id, items[0].counts.notMapped], ['S1', 2]);
+  var p = model.prefillMapping(master, srcs[0], 'S1', 'S1-F3');
+  eq([p.step, p.m.screens], [4, [{ app: 'DWA_PORTAL', screen: 'S1', field: 'S1-F3' }]]);
+  var t = model.prefillMapping(master, srcs[3], 'T-DWH-X', 'C-1');
+  eq([t.step, t.m.dwh[0].table, t.m.dwh[0].column], [2, 'T-DWH-X', 'C-1']);
+  var cols = model.browseRows(idx, master, srcs[2], COMMITMENT.id);
+  eq(cols.map(function (r) { return r.group; }), ['notMapped', 'notMapped']);
+});
+
 var X = require(path.join(__dirname, '..', 'dmh-xlsx.js'));
 var zlib = require('zlib');
 var pending = [];

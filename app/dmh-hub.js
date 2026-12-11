@@ -16,6 +16,7 @@
  *   dmh-screen-wizard.js
  *   dmh-screen-mywork.js
  *   dmh-screen-search.js
+ *   dmh-screen-browse.js
  *   dmh-screen-mapping.js
  *   dmh-screen-review.js
  *   dmh-screen-impact.js
@@ -1330,6 +1331,128 @@
   };
 
   /* Node export for the automated tests. */
+  /* ------------------------------------------------------------------ */
+  /* Browse every field and find what is not mapped (FR-32; US-25)        */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * The sources of the Browse screen: the screens of each application (portals
+   * first, as FR-32 lists them), then the three database layers.
+   */
+  model.browseSources = function (configDoc) {
+    var apps = model.apps(configDoc);
+    var ordered = apps.filter(function (a) { return a.role === 'portal'; }).concat(apps.filter(function (a) { return a.role !== 'portal'; }));
+    return ordered.map(function (a) { return { id: 'app:' + a.id, kind: 'screens', app: a.id, label: a.name + ' screens' }; })
+      .concat(model.LAYERS.map(function (l) { return { id: 'layer:' + l.id, kind: 'tables', layer: l.id, label: l.label }; }));
+  };
+
+  /** Mappings by screen field and by table column, built once per data version. */
+  model.browseIndex = function (mapDoc, master) {
+    var byField = {}, byColumn = {};
+    function add(map, key, m) {
+      map[key] = map[key] || [];
+      if (map[key].indexOf(m) === -1) { map[key].push(m); }
+    }
+    model.list(mapDoc, 'mappings').forEach(function (m) {
+      [].concat(m.appFields || [], m.portalFields || []).forEach(function (f) { add(byField, f, m); });
+      refs(m).forEach(function (r) {
+        if (r.table && r.column) { add(byColumn, r.table + '|' + r.column, m); }
+        if (r.joinsTo && r.joinsTo.table && r.joinsTo.column) { add(byColumn, r.joinsTo.table + '|' + r.joinsTo.column, m); }
+      });
+    });
+    return { byField: byField, byColumn: byColumn, master: master };
+  };
+
+  var STATUS_RANK = { Complete: 5, Gap: 4, 'In review': 3, Returned: 2, Draft: 2, Requested: 1 };
+  var BROWSE_GROUP = { Complete: 'complete', Gap: 'gap', 'In review': 'progress', Returned: 'progress', Draft: 'progress', Requested: 'progress' };
+
+  /** Browse status chips (FR-32): Not mapped and Technical among them. */
+  model.BROWSE_CHIPS = [
+    { id: 'all', label: 'All' }, { id: 'complete', label: 'Traced end to end' }, { id: 'gap', label: 'Has gaps' },
+    { id: 'progress', label: 'Draft or in review' }, { id: 'notMapped', label: 'Not mapped' }, { id: 'technical', label: 'Technical' }
+  ];
+
+  /** One browse row: the mappings that use it and the status they give it. */
+  function browseRow(base, list, technical, master) {
+    var maps = (list || []).map(function (m) { return { id: m.id, field: m.field, status: model.status(m, master) }; })
+      .sort(function (a, b) { return (STATUS_RANK[b.status] || 0) - (STATUS_RANK[a.status] || 0); });
+    base.mappings = maps;
+    base.group = technical ? 'technical' : !maps.length ? 'notMapped' : BROWSE_GROUP[maps[0].status] || 'progress';
+    return base;
+  }
+
+  function browseCounts(rows) {
+    var c = { all: rows.length, complete: 0, gap: 0, progress: 0, notMapped: 0, technical: 0 };
+    rows.forEach(function (r) { c[r.group] += 1; });
+    var counted = c.all - c.technical;
+    c.counted = counted;
+    c.tracedPct = counted ? Math.round(100 * c.complete / counted) : 0;
+    return c;
+  }
+
+  /** The rows of one screen or table: every field or column with its status (FR-32). */
+  model.browseRows = function (index, master, source, itemId) {
+    if (source.kind === 'screens') {
+      return model.fieldsOf(master, itemId).map(function (f) {
+        return browseRow({ id: f.id, name: f.label, position: f.position, kind: f.kind, usedAs: f.kind }, index.byField[f.id], f.kind === 'Technical', master);
+      });
+    }
+    var t = model.get(master, 'tables', itemId);
+    return ((t && t.columns) || []).filter(function (c) { return !c.retired; }).map(function (c) {
+      var list = index.byColumn[t.id + '|' + c.id];
+      var used = [];
+      (list || []).forEach(function (m) {
+        refs(m).forEach(function (r) {
+          var u = r.table === t.id && r.column === c.id ? (r.usedAs || (t.layer === 'APP_DB' ? 'Value shown' : '')) :
+            r.joinsTo && r.joinsTo.table === t.id && r.joinsTo.column === c.id ? 'Join key' : '';
+          if (u && used.indexOf(u) === -1) { used.push(u); }
+        });
+      });
+      return browseRow({ id: c.id, name: c.name, type: c.type, key: !!c.key, usedAs: used.join(', ') }, list, !!c.technical, master);
+    });
+  };
+
+  /** Counts of a list of rows: per chip, and "% traced end to end" (Technical not counted). */
+  model.browseCounts = browseCounts;
+
+  /**
+   * The left list of the Browse screen: the screens of an application (sorted by
+   * menu path) or the live tables of a layer, each with "n fields · m not mapped"
+   * and the share traced end to end.
+   */
+  model.browseItems = function (index, master, source) {
+    var items = source.kind === 'screens'
+      ? model.list(master, 'screens').filter(function (x) { return x.app === source.app; }).map(function (x) {
+        return { id: x.id, name: x.name, path: x.navPath || [] };
+      })
+      : model.list(master, 'tables').filter(function (t) { return t.layer === source.layer && !t.retired; }).map(function (t) {
+        return { id: t.id, name: model.tableName(t), path: [] };
+      });
+    items.forEach(function (it) { it.counts = browseCounts(model.browseRows(index, master, source, it.id)); });
+    return items.sort(function (a, b) {
+      var x = a.path.concat(a.name).join(' › ').toLowerCase(), y = b.path.concat(b.name).join(' › ').toLowerCase();
+      return x < y ? -1 : x > y ? 1 : 0;
+    });
+  };
+
+  /**
+   * The wizard's working copy for "Map it" (FR-32): a new mapping with the
+   * chosen screen field or column already filled, and the step to open.
+   */
+  model.prefillMapping = function (master, source, itemId, rowId) {
+    var m = model.newMapping();
+    if (source.kind === 'screens') {
+      var f = model.get(master, 'screenFields', rowId);
+      var scr = f ? model.get(master, 'screens', f.screen) : null;
+      m.screens = [{ app: scr ? scr.app : source.app, screen: itemId, field: rowId }];
+      return { m: m, step: 4 };
+    }
+    if (source.layer === 'APP_DB') { m.app[0].table = itemId; m.app[0].column = rowId; return { m: m, step: 2 }; }
+    if (source.layer === 'DWH') { m.dwh[0].table = itemId; m.dwh[0].column = rowId; return { m: m, step: 2 }; }
+    m.ext[0].table = itemId; m.ext[0].column = rowId;
+    return { m: m, step: 3 };
+  };
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = model;
   }
@@ -2983,6 +3106,7 @@
       ui.row('Data type *', 'type', '<input name="type" value="' + esc(c.type || '') + '" autocomplete="off">', 'e.g. DECIMAL(18,2), VARCHAR(50), DATE') +
       '<label class="dmh-check"><input type="checkbox" name="key"' + (c.key ? ' checked' : '') + '> Key column</label>' +
       '<label class="dmh-check"><input type="checkbox" name="nullable"' + (c.nullable !== false ? ' checked' : '') + '> Nullable</label>' +
+      '<label class="dmh-check"><input type="checkbox" name="technical"' + (c.technical ? ' checked' : '') + '> Technical (listed in Browse fields, not counted in coverage)</label>' +
       '<p class="dmh-err" data-err="_form"></p></form>';
   }
 
@@ -2992,6 +3116,7 @@
     o.type = model.parseType(form.type.value) ? model.parseType(form.type.value).text : form.type.value.trim();
     o.key = form.key.checked;
     o.nullable = form.nullable.checked;
+    o.technical = form.technical.checked;
     return o;
   }
 
@@ -3140,7 +3265,7 @@
         var cols = (sel.columns || []).map(function (c) {
           var used = model.mappingsUsingColumn(mappings(), sel.id, c.id);
           return '<tr data-col="' + esc(c.id) + '"' + (c.retired ? ' class="dmh-retired"' : '') + '><td class="dmh-mono">' + esc(c.name) + '</td>' +
-            '<td class="dmh-mono">' + esc(c.type) + '</td><td>' + (c.key ? 'Key' : '') + '</td><td>' + (c.nullable === false ? 'No' : 'Yes') + '</td>' +
+            '<td class="dmh-mono">' + esc(c.type) + '</td><td>' + (c.key ? 'Key' : '') + (c.technical ? (c.key ? ', ' : '') + 'Technical' : '') + '</td><td>' + (c.nullable === false ? 'No' : 'Yes') + '</td>' +
             '<td>' + usedBy(used) + '</td><td>' + (c.retired ? '<span class="dmh-badge dmh-badge-bad">Retired</span>' : '<span class="dmh-badge">Active</span>') + '</td>' +
             '<td class="dmh-actions">' + (admin ? '<button type="button" class="dmh-link" data-act="edit-col" data-write>Edit</button>' +
               (c.retired ? '<button type="button" class="dmh-link" data-act="restore-col" data-write>Restore</button>'
@@ -3876,6 +4001,13 @@
     };
     if (rec && m.workflow === 'returned') { state.wiz.step = 5; }
     if (state.openStep && state.openStep.id === route.id) { state.wiz.step = state.openStep.step; state.openStep = null; }
+    // "Map it" on the Browse screen (FR-32): a new mapping with the field or column filled in
+    if (route.id === 'new' && state.prefill) {
+      state.wiz.m = state.prefill.m;
+      state.wiz.step = state.wiz.reached = state.prefill.step;
+      state.wiz.dirty = true;
+      state.prefill = null;
+    }
   }
 
   /** Set a value by its form name, e.g. "app.1.joinsTo.table". */
@@ -4854,6 +4986,158 @@
         }
       };
       if (!o.q) { q.focus(); }
+    }
+  };
+}(window.DMH = window.DMH || {}));
+
+/* ==================== dmh-screen-browse.js ==================== */
+
+/*
+ * dmh-screen-browse.js — Data Mapping Hub · Browse every field and find what
+ * is not mapped (FR-32; US-25)
+ *
+ * A source switch (the screens of each application, then Application DB, DWH
+ * and Extraction) shows the screens or tables on the left with "n fields ·
+ * m not mapped". The chosen screen or table lists every field or column with
+ * its kind or "Used as", its status and the mappings that use it, or a Map it
+ * button that opens the wizard with that field already filled. Status chips
+ * filter the list; Technical fields are listed but not counted.
+ *
+ * "All fields" and "all mapped fields" are different lists (1 Dec 2026): this
+ * screen starts from the registers, so a field nobody mapped still shows.
+ *
+ * Address: #dmh:browse, #dmh:browse/<source id>, #dmh:browse/<source id>|<screen or table id>.
+ */
+(function (DMH) {
+  'use strict';
+
+  var model = DMH.model;
+  var ui = DMH.ui;
+  var state = DMH.state;
+  var esc = ui.esc;
+  var screens = DMH.screens = DMH.screens || {};
+
+  function master() { return state.files.master.doc; }
+  function mappings() { return state.files.mappings.doc; }
+  function config() { return state.files.config.doc; }
+
+  var cache = { maps: null, master: null, index: null };
+  function index() {
+    if (cache.maps !== mappings() || cache.master !== master()) {
+      cache = { maps: mappings(), master: master(), index: model.browseIndex(mappings(), master()) };
+    }
+    return cache.index;
+  }
+
+  function st() {
+    if (!state.browse) { state.browse = { chip: 'all' }; }
+    return state.browse;
+  }
+
+  function parse(routeId, sources) {
+    var parts = String(routeId || '').split('|');
+    var source = sources.filter(function (x) { return x.id === parts[0]; })[0] || sources[0];
+    return { source: source, item: parts[0] === source.id ? parts.slice(1).join('|') || null : null };
+  }
+
+  var GROUP_BADGE = {
+    complete: ['Traced', 'dmh-badge-ok'], gap: ['Has gaps', 'dmh-badge-warn'], progress: ['Draft or in review', ''],
+    notMapped: ['Not mapped', 'dmh-badge-bad'], technical: ['Technical', 'dmh-badge-muted']
+  };
+
+  function countsText(c, noun) {
+    return c.counted + ' ' + noun + (c.counted === 1 ? '' : 's') + (c.notMapped ? ' · <span class="dmh-warn-text">' + c.notMapped + ' not mapped</span>' : ' · all mapped');
+  }
+
+  function left(src, items, sel) {
+    var noun = src.kind === 'screens' ? 'field' : 'column';
+    if (!items.length) {
+      return '<p class="dmh-empty" data-test="browse-empty">' + (src.kind === 'screens' ? 'No screens registered for this application yet.' : 'No tables registered in this layer yet.') + '</p>';
+    }
+    return '<ul class="dmh-list" data-test="browse-items">' + items.map(function (it) {
+      return '<li><a href="' + ui.href('browse', src.id + '|' + it.id) + '" class="' + (it.id === sel ? 'dmh-sel' : '') + '" data-item="' + esc(it.id) + '">' +
+        '<span class="dmh-strong">' + esc(it.name) + '</span>' +
+        (src.kind === 'screens' ? '<span class="dmh-muted dmh-mono">' + esc(it.id) + '</span><span class="dmh-muted">' + esc(it.path.join(' › ')) + '</span>' : '') +
+        '<span class="dmh-muted" data-test="item-counts">' + countsText(it.counts, noun) + '</span></a></li>';
+    }).join('') + '</ul>';
+  }
+
+  function mappingCell(r) {
+    if (r.group === 'technical' && !r.mappings.length) { return '<span class="dmh-muted">Not counted</span>'; }
+    if (!r.mappings.length) {
+      return '<button type="button" class="dmh-btn dmh-btn-sm dmh-primary" data-act="map-it" data-row="' + esc(r.id) + '" data-test="map-it" data-write>Map it</button>';
+    }
+    return r.mappings.map(function (m) {
+      return '<a class="dmh-link" href="' + ui.href('mapping', m.id) + '" title="' + esc(model.statusChip(m.status)) + '">' + esc(m.field) +
+        ' <span class="dmh-muted dmh-mono">' + esc(m.id) + '</span></a>';
+    }).join('<br>');
+  }
+
+  function detail(src, item, rows, s) {
+    var noun = src.kind === 'screens' ? 'field' : 'column';
+    var c = model.browseCounts(rows);
+    var chips = model.BROWSE_CHIPS.map(function (ch) {
+      return '<button type="button" class="dmh-tab' + (s.chip === ch.id ? ' dmh-tab-on' : '') + '" data-chip="' + ch.id + '" data-test="chip-' + ch.id + '">' +
+        esc(ch.label) + ' <span class="dmh-count" data-count="' + ch.id + '">' + c[ch.id] + '</span></button>';
+    }).join('');
+    var shown = rows.filter(function (r) { return s.chip === 'all' || r.group === s.chip; });
+    var head = src.kind === 'screens' ? '<th>#</th><th>Field</th><th>Kind</th>' : '<th>Column</th><th>Data type</th><th>Used as</th>';
+    var body = shown.map(function (r) {
+      var b = GROUP_BADGE[r.group];
+      var first = src.kind === 'screens'
+        ? '<td>' + esc(r.position == null ? '' : r.position) + '</td><td>' + esc(r.name) + '</td><td>' + esc(r.kind || '') + '</td>'
+        : '<td class="dmh-mono">' + esc(r.name) + (r.key ? ' <span class="dmh-muted">key</span>' : '') + '</td><td class="dmh-mono">' + esc(r.type || '') + '</td><td>' + esc(r.usedAs || '') + '</td>';
+      return '<tr data-row="' + esc(r.id) + '" data-group="' + r.group + '" data-test="browse-row">' + first +
+        '<td><span class="dmh-badge ' + b[1] + '">' + esc(b[0]) + '</span></td><td>' + mappingCell(r) + '</td></tr>';
+    }).join('');
+    return '<div class="dmh-card" data-test="browse-detail"><div class="dmh-card-head"><div>' +
+      '<div class="dmh-eyebrow">' + esc(src.label) + '</div>' +
+      '<h2' + (src.kind === 'tables' ? ' class="dmh-mono"' : '') + '>' + esc(item.name) + (src.kind === 'screens' ? ' <span class="dmh-muted dmh-mono">' + esc(item.id) + '</span>' : '') + '</h2>' +
+      (item.path.length ? '<p class="dmh-muted">' + esc(item.path.join(' › ')) + '</p>' : '') +
+      '<p data-test="browse-summary"><b data-test="traced-pct">' + c.tracedPct + '%</b> of ' + noun + 's traced end to end · ' + countsText(c, noun) +
+      (c.technical ? ' · ' + c.technical + ' technical, not counted' : '') + '</p></div>' +
+      '<div class="dmh-head-actions"><a class="dmh-btn" href="' + ui.href(src.kind === 'screens' ? 'screens' : 'tables', item.id) + '" data-test="open-register">Open in ' +
+      (src.kind === 'screens' ? 'Screen registry' : 'Tables') + '</a></div></div>' +
+      '<div class="dmh-tabs" data-test="browse-chips">' + chips + '</div>' +
+      '<div class="dmh-scroll"><table class="dmh-table" data-test="browse-rows"><thead><tr>' + head + '<th>Status</th><th>Mapping</th></tr></thead><tbody>' +
+      (body || '<tr><td colspan="6" class="dmh-empty">' + (rows.length ? 'Nothing with this status.' : 'No ' + noun + 's registered here yet.') + '</td></tr>') +
+      '</tbody></table></div></div>';
+  }
+
+  screens.browse = {
+    render: function (main, route) {
+      var s = st();
+      var sources = model.browseSources(config());
+      var r = parse(route.id, sources);
+      var src = r.source;
+      var idx = index();
+      var items = model.browseItems(idx, master(), src);
+      var item = r.item ? items.filter(function (x) { return x.id === r.item; })[0] : null;
+      var rows = item ? model.browseRows(idx, master(), src, item.id) : null;
+
+      var switcher = '<div class="dmh-tabs dmh-wrap" data-test="browse-sources">' + sources.map(function (x) {
+        return '<a class="dmh-tab' + (x.id === src.id ? ' dmh-tab-on' : '') + '" href="' + ui.href('browse', x.id) + '" data-source="' + esc(x.id) + '">' + esc(x.label) + '</a>';
+      }).join('') + '</div>';
+      var total = model.browseCounts([].concat.apply([], items.map(function (it) { return model.browseRows(idx, master(), src, it.id); })));
+      var right = item ? detail(src, item, rows, s)
+        : '<div class="dmh-placeholder" data-test="browse-overview"><h2>' + esc(src.label) + '</h2>' +
+          '<p><b>' + total.tracedPct + '%</b> of ' + total.counted + ' ' + (src.kind === 'screens' ? 'fields' : 'columns') + ' traced end to end · ' +
+          '<span class="dmh-warn-text">' + total.notMapped + ' not mapped</span>.</p>' +
+          '<p>Choose a ' + (src.kind === 'screens' ? 'screen' : 'table') + ' on the left to see every ' + (src.kind === 'screens' ? 'field' : 'column') +
+          ', mapped or not. Fields nobody has mapped yet show a Map it button.</p></div>';
+
+      main.innerHTML = '<div class="dmh-page-head"><h1>Browse fields</h1><p>Every field and column the registers know, with its status. Use it to find what is not mapped yet.</p></div>' +
+        switcher + '<div class="dmh-split"><aside class="dmh-side">' + left(src, items, item && item.id) + '</aside><section class="dmh-detail">' + right + '</section></div>';
+
+      main.onclick = function (e) {
+        var ch = e.target.closest('[data-chip]');
+        if (ch) { s.chip = ch.getAttribute('data-chip'); DMH.app.render(); return; }
+        var b = e.target.closest('[data-act=map-it]');
+        if (b && !b.disabled && item) {
+          state.prefill = model.prefillMapping(master(), src, item.id, b.getAttribute('data-row'));
+          ui.go('edit', 'new');
+        }
+      };
     }
   };
 }(window.DMH = window.DMH || {}));
