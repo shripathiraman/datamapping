@@ -1647,13 +1647,15 @@
       var mine = ext.filter(function (r) { return tables.indexOf(r.table) !== -1; });
       var exact = mine.length > 0;
       var ids = [];
-      (exact ? mine : ext).forEach(function (r) { if (r.job && ids.indexOf(r.job) === -1) { ids.push(r.job); } });
+      var rows = exact ? mine : ext;
+      var noJob = rows.some(function (r) { return !r.job; });
+      rows.forEach(function (r) { if (r.job && ids.indexOf(r.job) === -1) { ids.push(r.job); } });
       var list = ids.map(function (id) { return jobs[id]; });
       var missing = list.filter(function (j) { return !j.runAt; }).map(function (j) { return j.name; });
       var latest = null;
       list.forEach(function (j) { if (j.runAt && (!latest || j.runAt > latest)) { latest = j.runAt; } });
       return { screen: sid, screenName: scr ? scr.name : sid, fields: byScreen[sid], jobs: list.map(function (j) { return j.name; }),
-        exact: exact, missing: missing, showsAt: missing.length || !list.length ? null : latest };
+        exact: exact, missing: missing, noJob: noJob, showsAt: missing.length || noJob || !list.length ? null : latest };
     });
     var res = { at: at, sync: sync, dwhAt: dwhAt, jobs: Object.keys(jobs).map(function (k) { return jobs[k]; }), screens: screens,
       notExtracted: !!m.notExtracted || !ext.length };
@@ -1663,8 +1665,11 @@
     else {
       var missing = [];
       screens.forEach(function (x) { x.missing.forEach(function (n) { if (missing.indexOf(n) === -1) { missing.push(n); } }); });
+      var noJob = screens.some(function (x) { return x.noJob || !x.jobs.length; });
       if (missing.length) {
         res.answer = 'The time cannot be worked out: ' + missing.join(', ') + (missing.length > 1 ? ' have' : ' has') + ' no schedule in the jobs register.';
+      } else if (noJob) {
+        res.answer = 'The time cannot be worked out: an extraction row has no job. Add the job on the Extraction step.';
       } else {
         var parts = screens.map(function (x) { return x.screenName + ' from ' + model.whenText(x.showsAt) + ' (after ' + x.jobs.join(', ') + ')'; });
         res.answer = 'A change made ' + when + ' shows on ' + (parts.length > 1 ? parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : parts[0]) + '.';

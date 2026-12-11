@@ -916,6 +916,17 @@ test('US-24 AC-4 A job with no schedule is named and the time is not guessed', f
   eq(model.whenShows(f.m, f.master, f.cfg, MON_0210).answer, 'Not extracted yet: a change does not reach the portal.');
 });
 
+test('US-24 AC-4 An extraction row with no job (empty jobs register) gives no time and no crash', function () {
+  var f = whenFixture();
+  f.m.ext = [{ table: EXT2.id, column: 'C-EOK' }];
+  var w = model.whenShows(f.m, f.master, f.cfg, MON_0210);
+  eq([w.screens[0].showsAt, w.screens[0].noJob], [null, true]);
+  eq(w.answer, 'The time cannot be worked out: an extraction row has no job. Add the job on the Extraction step.');
+  // one row with a job and one without, both feeding the screen: still unknown
+  f.m.ext.push({ table: EXT2.id, column: 'C-EOK', job: 'J2' });
+  eq(model.whenShows(f.m, f.master, f.cfg, MON_0210).screens[0].showsAt, null);
+});
+
 /** A ZIP whose entries are already deflated (method 8), as Excel writes them. */
 function deflatedZip(files) {
   var parts = [], central = [], off = 0;
