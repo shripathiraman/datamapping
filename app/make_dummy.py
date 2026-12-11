@@ -78,8 +78,11 @@ T_EXT_SNAP = table("EXTRACT", "EXT", "EXT", "INVESTOR_SNAP", [
 SCREENS = [
     {"id": "APPA-INV-03", "rev": 1, "app": "APP_A", "name": "Investor detail", "navPath": ["Investors", "Investor", "Detail"], "url": ""},
     {"id": "APPA-CALL-01", "rev": 1, "app": "APP_A", "name": "Capital calls", "navPath": ["Funds", "Capital calls"], "url": ""},
-    {"id": "DWA-COM-01", "rev": 1, "app": "DWA_PORTAL", "name": "Commitment summary", "navPath": ["Investors", "Commitments", "Summary"], "url": ""},
-    {"id": "DWA-INV-02", "rev": 1, "app": "DWA_PORTAL", "name": "Investor snapshot", "navPath": ["Investors", "Snapshot"], "url": ""},
+    # extTables: which extraction tables the portal screen reads (US-24, exact "When will it show?" per screen)
+    {"id": "DWA-COM-01", "rev": 1, "app": "DWA_PORTAL", "name": "Commitment summary", "navPath": ["Investors", "Commitments", "Summary"], "url": "",
+     "extTables": [T_EXT_FACT["id"]]},
+    {"id": "DWA-INV-02", "rev": 1, "app": "DWA_PORTAL", "name": "Investor snapshot", "navPath": ["Investors", "Snapshot"], "url": "",
+     "extTables": [T_EXT_SNAP["id"]]},
 ]
 
 

@@ -1606,6 +1606,108 @@
 
   /* Node export for the automated tests. */
   /* ------------------------------------------------------------------ */
+  /* When will a change show on the portal? (FR-16; US-24)                */
+  /* ------------------------------------------------------------------ */
+
+  var DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function two(n) { return n < 10 ? '0' + n : '' + n; }
+
+  /** "Mon 15 Dec, 06:00" in the viewer's local time. */
+  model.whenText = function (d) {
+    return DAY_NAMES[d.getDay()] + ' ' + d.getDate() + ' ' + MONTHS[d.getMonth()] + ', ' + two(d.getHours()) + ':' + two(d.getMinutes());
+  };
+
+  /**
+   * The next run of a job at or after `from` (a Date, local time), or null
+   * when the job has no schedule. Daily: the listed times on the listed days
+   * (0 = Sunday). Interval: every n minutes counted from midnight.
+   */
+  model.nextRun = function (schedule, from) {
+    var s = schedule || {};
+    if (s.type === 'interval' && s.minutes > 0) {
+      var mid = new Date(from.getFullYear(), from.getMonth(), from.getDate());
+      var mins = Math.ceil((from - mid) / 60000 / s.minutes) * s.minutes;
+      return new Date(mid.getTime() + mins * 60000);
+    }
+    if (s.type !== 'daily' || !(s.times || []).length || !(s.days || []).length) { return null; }
+    var times = s.times.slice().sort();
+    for (var d = 0; d <= 7; d++) {
+      var day = new Date(from.getFullYear(), from.getMonth(), from.getDate() + d);
+      if (s.days.indexOf(day.getDay()) === -1) { continue; }
+      for (var i = 0; i < times.length; i++) {
+        var hm = times[i].split(':');
+        var at = new Date(day.getFullYear(), day.getMonth(), day.getDate(), Number(hm[0]), Number(hm[1]));
+        if (at >= from) { return at; }
+      }
+    }
+    return null;
+  };
+
+  /**
+   * When a change made in the source application at `at` (Date) shows on each
+   * portal screen of the mapping (FR-16): the DWH sync, then the next run of
+   * the extraction job(s) on the path, then the portal. A portal screen whose
+   * extraction tables are set in the Screen registry waits only for the jobs
+   * that load those tables; otherwise for every job of the mapping (exact:
+   * false). A job without a schedule is named instead of guessed (US-24 AC-4).
+   */
+  model.whenShows = function (m, master, configDoc, at) {
+    var sync = model.settings(configDoc).syncMinutes;
+    var dwhAt = new Date(at.getTime() + sync * 60000);
+    var ext = (m.ext || []).filter(filled);
+    var jobs = {};
+    ext.forEach(function (r) {
+      if (!r.job || jobs[r.job]) { return; }
+      var j = model.get(configDoc, 'jobs', r.job);
+      var run = j ? model.nextRun(j.schedule, dwhAt) : null;
+      jobs[r.job] = { id: r.job, name: j ? j.name : r.job, known: !!j, schedule: j ? model.scheduleText(j.schedule) : 'not in the jobs register', runAt: run };
+    });
+    var byScreen = {};
+    (m.portalFields || []).forEach(function (fid) {
+      var f = model.get(master, 'screenFields', fid);
+      var sid = f ? f.screen : '?';
+      byScreen[sid] = byScreen[sid] || [];
+      byScreen[sid].push(f ? f.label : fid);
+    });
+    var screens = Object.keys(byScreen).sort().map(function (sid) {
+      var scr = model.get(master, 'screens', sid);
+      var tables = (scr && scr.extTables) || [];
+      var mine = ext.filter(function (r) { return tables.indexOf(r.table) !== -1; });
+      var exact = mine.length > 0;
+      var ids = [];
+      var rows = exact ? mine : ext;
+      var noJob = rows.some(function (r) { return !r.job; });
+      rows.forEach(function (r) { if (r.job && ids.indexOf(r.job) === -1) { ids.push(r.job); } });
+      var list = ids.map(function (id) { return jobs[id]; });
+      var missing = list.filter(function (j) { return !j.runAt; }).map(function (j) { return j.name; });
+      var latest = null;
+      list.forEach(function (j) { if (j.runAt && (!latest || j.runAt > latest)) { latest = j.runAt; } });
+      return { screen: sid, screenName: scr ? scr.name : sid, fields: byScreen[sid], jobs: list.map(function (j) { return j.name; }),
+        exact: exact, missing: missing, noJob: noJob, showsAt: missing.length || noJob || !list.length ? null : latest };
+    });
+    var res = { at: at, sync: sync, dwhAt: dwhAt, jobs: Object.keys(jobs).map(function (k) { return jobs[k]; }), screens: screens,
+      notExtracted: !!m.notExtracted || !ext.length };
+    var when = model.whenText(at);
+    if (!screens.length) { res.answer = 'This mapping is not shown on any portal screen.'; }
+    else if (res.notExtracted) { res.answer = 'Not extracted yet: a change does not reach the portal.'; }
+    else {
+      var missing = [];
+      screens.forEach(function (x) { x.missing.forEach(function (n) { if (missing.indexOf(n) === -1) { missing.push(n); } }); });
+      var noJob = screens.some(function (x) { return x.noJob || !x.jobs.length; });
+      if (missing.length) {
+        res.answer = 'The time cannot be worked out: ' + missing.join(', ') + (missing.length > 1 ? ' have' : ' has') + ' no schedule in the jobs register.';
+      } else if (noJob) {
+        res.answer = 'The time cannot be worked out: an extraction row has no job. Add the job on the Extraction step.';
+      } else {
+        var parts = screens.map(function (x) { return x.screenName + ' from ' + model.whenText(x.showsAt) + ' (after ' + x.jobs.join(', ') + ')'; });
+        res.answer = 'A change made ' + when + ' shows on ' + (parts.length > 1 ? parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : parts[0]) + '.';
+      }
+    }
+    return res;
+  };
+
+  /* ------------------------------------------------------------------ */
   /* Export to Excel (FR-10, FR-32; US-06)                                */
   /* ------------------------------------------------------------------ */
 
@@ -3797,10 +3899,18 @@
   /* ---- One screen: edit, screenshot, fields ---- */
 
   function editScreen(s) {
+    var a = model.app(config(), s.app);
+    var portal = a && a.role === 'portal';
+    var extTables = model.list(master(), 'tables').filter(function (t) { return t.layer === 'EXTRACT' && !t.retired; });
+    var picks = portal && extTables.length ? '<div class="dmh-row" data-row="extTables"><span class="dmh-label">Shows data from (extraction tables)</span>' +
+      extTables.map(function (t) {
+        return '<label class="dmh-check"><input type="checkbox" name="extTables" value="' + esc(t.id) + '"' + ((s.extTables || []).indexOf(t.id) !== -1 ? ' checked' : '') + '> ' +
+          '<span class="dmh-mono">' + esc(model.tableName(t)) + '</span></label>';
+      }).join('') + '<span class="dmh-hint">Optional. Lets "When will it show?" wait only for the jobs that load these tables.</span></div>' : '';
     ui.modal('Edit screen ' + s.id, '<form class="dmh-form" novalidate>' +
       ui.row('Screen name *', 'name', '<input name="name" value="' + esc(s.name) + '">') +
       ui.row('Navigation path *', 'navPath', '<input name="navPath" value="' + esc(pathText(s.navPath)) + '">', 'Levels separated by ›  or >') +
-      ui.row('Address (optional)', 'url', '<input name="url" value="' + esc(s.url || '') + '">') + '</form>', [
+      ui.row('Address (optional)', 'url', '<input name="url" value="' + esc(s.url || '') + '">') + picks + '</form>', [
       { label: 'Save', act: 'ok', primary: true }, { label: 'Cancel', act: 'cancel' }
     ], function (act, d) {
       if (act !== 'ok') { return true; }
@@ -3809,6 +3919,10 @@
       n.name = f.name.value.trim();
       n.navPath = splitPath(f.navPath.value);
       n.url = f.url.value.trim();
+      if (picks) {
+        n.extTables = Array.prototype.map.call(f.querySelectorAll('[name=extTables]:checked'), function (c) { return c.value; });
+        if (!n.extTables.length) { delete n.extTables; }
+      }
       if (!ui.showErrors(f, model.checkScreen(master(), n, false, config()))) { return false; }
       return ui.save('master', [ui.put('screens', n, s)], 'Screen saved');
     });
@@ -3916,7 +4030,7 @@
       '<div class="dmh-eyebrow">' + esc((model.app(config(), s.app) || { name: s.app + ' (application removed)' }).name) + '</div><div class="dmh-crumbs" data-test="crumbs">' + crumbs + '</div>' +
       '<h2>' + esc(s.name) + ' <span class="dmh-muted dmh-mono">' + esc(s.id) + '</span></h2>' +
       '<p class="dmh-muted" data-test="counts">' + counts.fields + ' fields · ' + counts.notMapped + ' not mapped</p></div>' +
-      '<div class="dmh-head-actions"><button type="button" class="dmh-btn" data-act="edit-screen" data-write>Edit</button>' +
+      '<div class="dmh-head-actions"><button type="button" class="dmh-btn" data-act="edit-screen" data-write data-test="edit-screen">Edit</button>' +
       '<label class="dmh-btn dmh-file" data-write-label>' + (s.screenshot ? 'Replace screenshot' : 'Add screenshot') +
       '<input type="file" accept="image/png,image/jpeg" data-act-file="replace-shot" data-write></label>' +
       '<button type="button" class="dmh-btn dmh-danger" data-act="delete-screen" data-write>Delete</button></div></div>' +
@@ -5557,7 +5671,8 @@
  * Edit, See impact, Copy link), the end-to-end lineage in five columns from
  * the screens where data is entered to the portal screens, the details of the
  * selected item (with the screenshot and marker for a screen item), and who
- * owns and approved it.
+ * owns and approved it, and when a change made in the source application
+ * shows on each portal screen (FR-16; US-24).
  *
  * Address: #dmh:mapping/<mapping id>.
  */
@@ -5639,6 +5754,42 @@
     state.copiedLink = url;
   }
 
+  /* ---- When will a change show on the portal? (FR-16; US-24) ---- */
+
+  function localValue(d) {
+    function two(n) { return n < 10 ? '0' + n : '' + n; }
+    return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + 'T' + two(d.getHours()) + ':' + two(d.getMinutes());
+  }
+  function parseLocal(v) {
+    var x = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(v || '');
+    return x ? new Date(Number(x[1]), Number(x[2]) - 1, Number(x[3]), Number(x[4]), Number(x[5])) : null;
+  }
+
+  function timingCard(m) {
+    if (!state.whenAt || state.whenAt.id !== m.id) { state.whenAt = { id: m.id, value: localValue(new Date()) }; }
+    var at = parseLocal(state.whenAt.value) || new Date();
+    var w = model.whenShows(m, master(), config(), at);
+    var steps = '<li data-test="step-change">Change saved in the source application: <b>' + esc(model.whenText(w.at)) + '</b></li>' +
+      '<li data-test="step-dwh">In the DWH DB by <b>' + esc(model.whenText(w.dwhAt)) + '</b> <span class="dmh-muted">(sync every ' + w.sync + ' min)</span></li>' +
+      (w.notExtracted ? '<li data-test="step-ext">Not extracted yet: it does not reach the extraction layer.</li>'
+        : w.jobs.map(function (j) {
+          return '<li data-test="step-job">Extraction: <b>' + esc(j.name) + '</b> ' + (j.runAt ? 'runs <b>' + esc(model.whenText(j.runAt)) + '</b>' : '<span class="dmh-warn-text">has no schedule, so the time cannot be worked out</span>') +
+            ' <span class="dmh-muted">(' + esc(j.schedule) + ')</span></li>';
+        }).join('')) +
+      w.screens.map(function (x) {
+        return '<li data-test="step-portal" data-screen="' + esc(x.screen) + '">Portal: <b>' + esc(x.screenName) + '</b> (' + esc(x.fields.join(', ')) + ') ' +
+          (x.showsAt ? 'from <b>' + esc(model.whenText(x.showsAt)) + '</b>, after ' + esc(x.jobs.join(', '))
+            : w.notExtracted ? 'not reached' : '<span class="dmh-warn-text">cannot be worked out</span>') +
+          (x.showsAt && !x.exact && w.jobs.length > 1 ? ' <span class="dmh-muted" data-test="not-exact">(waits for every job of the mapping: set the screen’s extraction tables in the Screen registry for an exact time)</span>' : '') + '</li>';
+      }).join('');
+    return '<div class="dmh-card" data-test="timing"><h2>When will a change show on the portal?</h2>' +
+      '<div class="dmh-inline"><label class="dmh-label" for="dmh-when-at">Change made at</label>' +
+      '<input id="dmh-when-at" type="datetime-local" value="' + esc(state.whenAt.value) + '" data-test="when-at"></div>' +
+      '<ol class="dmh-steps-list" data-test="when-steps">' + steps + '</ol>' +
+      '<p class="dmh-note" data-test="when-answer">' + esc(w.answer) + '</p>' +
+      '<p class="dmh-hint">Based on the jobs register and the DWH sync interval in Admin settings. Job run times are not known, so allow for the run itself.</p></div>';
+  }
+
   screens.mapping = {
     render: function (main, route) {
       var m = model.get(mappings(), 'mappings', route.id);
@@ -5703,7 +5854,7 @@
         '<a class="dmh-btn" href="' + ui.href('impact', m.id) + '" data-test="see-impact">See impact</a>' +
         '<button type="button" class="dmh-btn" data-act="copy" data-test="copy-link">Copy link</button></div></div>' + bar +
         '<div class="dmh-card"><h2>End-to-end lineage</h2><p class="dmh-muted" data-test="summary">' + esc(lin.summary) + '</p>' +
-        '<div class="dmh-lineage" data-test="lineage">' + cols + '</div></div>' +
+        '<div class="dmh-lineage" data-test="lineage">' + cols + '</div></div>' + timingCard(m) +
         '<div class="dmh-two"><div class="dmh-card" data-test="detail-panel">' + detailPanel(lin, state.mapSel.key) + '</div>' +
         '<div class="dmh-card" data-test="ownership"><h2>Ownership</h2><table class="dmh-kv">' +
         '<tr><th>Business owner</th><td data-test="owner">' + esc(m.owner || (dom ? dom.owner + ' (domain owner)' : '—')) + '</td></tr>' +
@@ -5717,6 +5868,10 @@
         DMH.store.imageUrl(img.getAttribute('data-shot'), Number(img.getAttribute('data-ver'))).then(function (u) { img.src = u; },
           function () { img.alt = 'Screenshot could not be loaded'; });
       });
+      var whenInput = main.querySelector('[data-test=when-at]');
+      if (whenInput) {
+        whenInput.onchange = function () { if (whenInput.value) { state.whenAt.value = whenInput.value; DMH.app.render(); } };
+      }
       main.onclick = function (e) {
         var it = e.target.closest('[data-item]');
         if (it) { state.mapSel.key = it.getAttribute('data-item'); DMH.app.render(); return; }

@@ -113,10 +113,18 @@
   /* ---- One screen: edit, screenshot, fields ---- */
 
   function editScreen(s) {
+    var a = model.app(config(), s.app);
+    var portal = a && a.role === 'portal';
+    var extTables = model.list(master(), 'tables').filter(function (t) { return t.layer === 'EXTRACT' && !t.retired; });
+    var picks = portal && extTables.length ? '<div class="dmh-row" data-row="extTables"><span class="dmh-label">Shows data from (extraction tables)</span>' +
+      extTables.map(function (t) {
+        return '<label class="dmh-check"><input type="checkbox" name="extTables" value="' + esc(t.id) + '"' + ((s.extTables || []).indexOf(t.id) !== -1 ? ' checked' : '') + '> ' +
+          '<span class="dmh-mono">' + esc(model.tableName(t)) + '</span></label>';
+      }).join('') + '<span class="dmh-hint">Optional. Lets "When will it show?" wait only for the jobs that load these tables.</span></div>' : '';
     ui.modal('Edit screen ' + s.id, '<form class="dmh-form" novalidate>' +
       ui.row('Screen name *', 'name', '<input name="name" value="' + esc(s.name) + '">') +
       ui.row('Navigation path *', 'navPath', '<input name="navPath" value="' + esc(pathText(s.navPath)) + '">', 'Levels separated by ›  or >') +
-      ui.row('Address (optional)', 'url', '<input name="url" value="' + esc(s.url || '') + '">') + '</form>', [
+      ui.row('Address (optional)', 'url', '<input name="url" value="' + esc(s.url || '') + '">') + picks + '</form>', [
       { label: 'Save', act: 'ok', primary: true }, { label: 'Cancel', act: 'cancel' }
     ], function (act, d) {
       if (act !== 'ok') { return true; }
@@ -125,6 +133,10 @@
       n.name = f.name.value.trim();
       n.navPath = splitPath(f.navPath.value);
       n.url = f.url.value.trim();
+      if (picks) {
+        n.extTables = Array.prototype.map.call(f.querySelectorAll('[name=extTables]:checked'), function (c) { return c.value; });
+        if (!n.extTables.length) { delete n.extTables; }
+      }
       if (!ui.showErrors(f, model.checkScreen(master(), n, false, config()))) { return false; }
       return ui.save('master', [ui.put('screens', n, s)], 'Screen saved');
     });
@@ -232,7 +244,7 @@
       '<div class="dmh-eyebrow">' + esc((model.app(config(), s.app) || { name: s.app + ' (application removed)' }).name) + '</div><div class="dmh-crumbs" data-test="crumbs">' + crumbs + '</div>' +
       '<h2>' + esc(s.name) + ' <span class="dmh-muted dmh-mono">' + esc(s.id) + '</span></h2>' +
       '<p class="dmh-muted" data-test="counts">' + counts.fields + ' fields · ' + counts.notMapped + ' not mapped</p></div>' +
-      '<div class="dmh-head-actions"><button type="button" class="dmh-btn" data-act="edit-screen" data-write>Edit</button>' +
+      '<div class="dmh-head-actions"><button type="button" class="dmh-btn" data-act="edit-screen" data-write data-test="edit-screen">Edit</button>' +
       '<label class="dmh-btn dmh-file" data-write-label>' + (s.screenshot ? 'Replace screenshot' : 'Add screenshot') +
       '<input type="file" accept="image/png,image/jpeg" data-act-file="replace-shot" data-write></label>' +
       '<button type="button" class="dmh-btn dmh-danger" data-act="delete-screen" data-write>Delete</button></div></div>' +

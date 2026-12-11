@@ -1577,6 +1577,108 @@
 
   /* Node export for the automated tests. */
   /* ------------------------------------------------------------------ */
+  /* When will a change show on the portal? (FR-16; US-24)                */
+  /* ------------------------------------------------------------------ */
+
+  var DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function two(n) { return n < 10 ? '0' + n : '' + n; }
+
+  /** "Mon 15 Dec, 06:00" in the viewer's local time. */
+  model.whenText = function (d) {
+    return DAY_NAMES[d.getDay()] + ' ' + d.getDate() + ' ' + MONTHS[d.getMonth()] + ', ' + two(d.getHours()) + ':' + two(d.getMinutes());
+  };
+
+  /**
+   * The next run of a job at or after `from` (a Date, local time), or null
+   * when the job has no schedule. Daily: the listed times on the listed days
+   * (0 = Sunday). Interval: every n minutes counted from midnight.
+   */
+  model.nextRun = function (schedule, from) {
+    var s = schedule || {};
+    if (s.type === 'interval' && s.minutes > 0) {
+      var mid = new Date(from.getFullYear(), from.getMonth(), from.getDate());
+      var mins = Math.ceil((from - mid) / 60000 / s.minutes) * s.minutes;
+      return new Date(mid.getTime() + mins * 60000);
+    }
+    if (s.type !== 'daily' || !(s.times || []).length || !(s.days || []).length) { return null; }
+    var times = s.times.slice().sort();
+    for (var d = 0; d <= 7; d++) {
+      var day = new Date(from.getFullYear(), from.getMonth(), from.getDate() + d);
+      if (s.days.indexOf(day.getDay()) === -1) { continue; }
+      for (var i = 0; i < times.length; i++) {
+        var hm = times[i].split(':');
+        var at = new Date(day.getFullYear(), day.getMonth(), day.getDate(), Number(hm[0]), Number(hm[1]));
+        if (at >= from) { return at; }
+      }
+    }
+    return null;
+  };
+
+  /**
+   * When a change made in the source application at `at` (Date) shows on each
+   * portal screen of the mapping (FR-16): the DWH sync, then the next run of
+   * the extraction job(s) on the path, then the portal. A portal screen whose
+   * extraction tables are set in the Screen registry waits only for the jobs
+   * that load those tables; otherwise for every job of the mapping (exact:
+   * false). A job without a schedule is named instead of guessed (US-24 AC-4).
+   */
+  model.whenShows = function (m, master, configDoc, at) {
+    var sync = model.settings(configDoc).syncMinutes;
+    var dwhAt = new Date(at.getTime() + sync * 60000);
+    var ext = (m.ext || []).filter(filled);
+    var jobs = {};
+    ext.forEach(function (r) {
+      if (!r.job || jobs[r.job]) { return; }
+      var j = model.get(configDoc, 'jobs', r.job);
+      var run = j ? model.nextRun(j.schedule, dwhAt) : null;
+      jobs[r.job] = { id: r.job, name: j ? j.name : r.job, known: !!j, schedule: j ? model.scheduleText(j.schedule) : 'not in the jobs register', runAt: run };
+    });
+    var byScreen = {};
+    (m.portalFields || []).forEach(function (fid) {
+      var f = model.get(master, 'screenFields', fid);
+      var sid = f ? f.screen : '?';
+      byScreen[sid] = byScreen[sid] || [];
+      byScreen[sid].push(f ? f.label : fid);
+    });
+    var screens = Object.keys(byScreen).sort().map(function (sid) {
+      var scr = model.get(master, 'screens', sid);
+      var tables = (scr && scr.extTables) || [];
+      var mine = ext.filter(function (r) { return tables.indexOf(r.table) !== -1; });
+      var exact = mine.length > 0;
+      var ids = [];
+      var rows = exact ? mine : ext;
+      var noJob = rows.some(function (r) { return !r.job; });
+      rows.forEach(function (r) { if (r.job && ids.indexOf(r.job) === -1) { ids.push(r.job); } });
+      var list = ids.map(function (id) { return jobs[id]; });
+      var missing = list.filter(function (j) { return !j.runAt; }).map(function (j) { return j.name; });
+      var latest = null;
+      list.forEach(function (j) { if (j.runAt && (!latest || j.runAt > latest)) { latest = j.runAt; } });
+      return { screen: sid, screenName: scr ? scr.name : sid, fields: byScreen[sid], jobs: list.map(function (j) { return j.name; }),
+        exact: exact, missing: missing, noJob: noJob, showsAt: missing.length || noJob || !list.length ? null : latest };
+    });
+    var res = { at: at, sync: sync, dwhAt: dwhAt, jobs: Object.keys(jobs).map(function (k) { return jobs[k]; }), screens: screens,
+      notExtracted: !!m.notExtracted || !ext.length };
+    var when = model.whenText(at);
+    if (!screens.length) { res.answer = 'This mapping is not shown on any portal screen.'; }
+    else if (res.notExtracted) { res.answer = 'Not extracted yet: a change does not reach the portal.'; }
+    else {
+      var missing = [];
+      screens.forEach(function (x) { x.missing.forEach(function (n) { if (missing.indexOf(n) === -1) { missing.push(n); } }); });
+      var noJob = screens.some(function (x) { return x.noJob || !x.jobs.length; });
+      if (missing.length) {
+        res.answer = 'The time cannot be worked out: ' + missing.join(', ') + (missing.length > 1 ? ' have' : ' has') + ' no schedule in the jobs register.';
+      } else if (noJob) {
+        res.answer = 'The time cannot be worked out: an extraction row has no job. Add the job on the Extraction step.';
+      } else {
+        var parts = screens.map(function (x) { return x.screenName + ' from ' + model.whenText(x.showsAt) + ' (after ' + x.jobs.join(', ') + ')'; });
+        res.answer = 'A change made ' + when + ' shows on ' + (parts.length > 1 ? parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : parts[0]) + '.';
+      }
+    }
+    return res;
+  };
+
+  /* ------------------------------------------------------------------ */
   /* Export to Excel (FR-10, FR-32; US-06)                                */
   /* ------------------------------------------------------------------ */
 
