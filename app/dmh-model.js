@@ -1341,7 +1341,7 @@
   /** Browse status chips (FR-32): Not mapped and Technical among them. */
   model.BROWSE_CHIPS = [
     { id: 'all', label: 'All' }, { id: 'complete', label: 'Traced end to end' }, { id: 'gap', label: 'Has gaps' },
-    { id: 'progress', label: 'Draft or in review' }, { id: 'notMapped', label: 'Not mapped' }, { id: 'technical', label: 'Technical' }
+    { id: 'progress', label: 'In progress' }, { id: 'notMapped', label: 'Not mapped' }, { id: 'technical', label: 'Technical' }
   ];
 
   /** One browse row: the mappings that use it and the status they give it. */
