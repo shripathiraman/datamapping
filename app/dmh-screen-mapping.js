@@ -6,7 +6,8 @@
  * Edit, See impact, Copy link), the end-to-end lineage in five columns from
  * the screens where data is entered to the portal screens, the details of the
  * selected item (with the screenshot and marker for a screen item), and who
- * owns and approved it.
+ * owns and approved it, and when a change made in the source application
+ * shows on each portal screen (FR-16; US-24).
  *
  * Address: #dmh:mapping/<mapping id>.
  */
@@ -88,6 +89,42 @@
     state.copiedLink = url;
   }
 
+  /* ---- When will a change show on the portal? (FR-16; US-24) ---- */
+
+  function localValue(d) {
+    function two(n) { return n < 10 ? '0' + n : '' + n; }
+    return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + 'T' + two(d.getHours()) + ':' + two(d.getMinutes());
+  }
+  function parseLocal(v) {
+    var x = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(v || '');
+    return x ? new Date(Number(x[1]), Number(x[2]) - 1, Number(x[3]), Number(x[4]), Number(x[5])) : null;
+  }
+
+  function timingCard(m) {
+    if (!state.whenAt || state.whenAt.id !== m.id) { state.whenAt = { id: m.id, value: localValue(new Date()) }; }
+    var at = parseLocal(state.whenAt.value) || new Date();
+    var w = model.whenShows(m, master(), config(), at);
+    var steps = '<li data-test="step-change">Change saved in the source application: <b>' + esc(model.whenText(w.at)) + '</b></li>' +
+      '<li data-test="step-dwh">In the DWH DB by <b>' + esc(model.whenText(w.dwhAt)) + '</b> <span class="dmh-muted">(sync every ' + w.sync + ' min)</span></li>' +
+      (w.notExtracted ? '<li data-test="step-ext">Not extracted yet: it does not reach the extraction layer.</li>'
+        : w.jobs.map(function (j) {
+          return '<li data-test="step-job">Extraction: <b>' + esc(j.name) + '</b> ' + (j.runAt ? 'runs <b>' + esc(model.whenText(j.runAt)) + '</b>' : '<span class="dmh-warn-text">has no schedule, so the time cannot be worked out</span>') +
+            ' <span class="dmh-muted">(' + esc(j.schedule) + ')</span></li>';
+        }).join('')) +
+      w.screens.map(function (x) {
+        return '<li data-test="step-portal" data-screen="' + esc(x.screen) + '">Portal: <b>' + esc(x.screenName) + '</b> (' + esc(x.fields.join(', ')) + ') ' +
+          (x.showsAt ? 'from <b>' + esc(model.whenText(x.showsAt)) + '</b>, after ' + esc(x.jobs.join(', '))
+            : w.notExtracted ? 'not reached' : '<span class="dmh-warn-text">cannot be worked out</span>') +
+          (x.showsAt && !x.exact && w.jobs.length > 1 ? ' <span class="dmh-muted" data-test="not-exact">(waits for every job of the mapping: set the screen’s extraction tables in the Screen registry for an exact time)</span>' : '') + '</li>';
+      }).join('');
+    return '<div class="dmh-card" data-test="timing"><h2>When will a change show on the portal?</h2>' +
+      '<div class="dmh-inline"><label class="dmh-label" for="dmh-when-at">Change made at</label>' +
+      '<input id="dmh-when-at" type="datetime-local" value="' + esc(state.whenAt.value) + '" data-test="when-at"></div>' +
+      '<ol class="dmh-steps-list" data-test="when-steps">' + steps + '</ol>' +
+      '<p class="dmh-note" data-test="when-answer">' + esc(w.answer) + '</p>' +
+      '<p class="dmh-hint">Based on the jobs register and the DWH sync interval in Admin settings. Job run times are not known, so allow for the run itself.</p></div>';
+  }
+
   screens.mapping = {
     render: function (main, route) {
       var m = model.get(mappings(), 'mappings', route.id);
@@ -152,7 +189,7 @@
         '<a class="dmh-btn" href="' + ui.href('impact', m.id) + '" data-test="see-impact">See impact</a>' +
         '<button type="button" class="dmh-btn" data-act="copy" data-test="copy-link">Copy link</button></div></div>' + bar +
         '<div class="dmh-card"><h2>End-to-end lineage</h2><p class="dmh-muted" data-test="summary">' + esc(lin.summary) + '</p>' +
-        '<div class="dmh-lineage" data-test="lineage">' + cols + '</div></div>' +
+        '<div class="dmh-lineage" data-test="lineage">' + cols + '</div></div>' + timingCard(m) +
         '<div class="dmh-two"><div class="dmh-card" data-test="detail-panel">' + detailPanel(lin, state.mapSel.key) + '</div>' +
         '<div class="dmh-card" data-test="ownership"><h2>Ownership</h2><table class="dmh-kv">' +
         '<tr><th>Business owner</th><td data-test="owner">' + esc(m.owner || (dom ? dom.owner + ' (domain owner)' : '—')) + '</td></tr>' +
@@ -166,6 +203,10 @@
         DMH.store.imageUrl(img.getAttribute('data-shot'), Number(img.getAttribute('data-ver'))).then(function (u) { img.src = u; },
           function () { img.alt = 'Screenshot could not be loaded'; });
       });
+      var whenInput = main.querySelector('[data-test=when-at]');
+      if (whenInput) {
+        whenInput.onchange = function () { if (whenInput.value) { state.whenAt.value = whenInput.value; DMH.app.render(); } };
+      }
       main.onclick = function (e) {
         var it = e.target.closest('[data-item]');
         if (it) { state.mapSel.key = it.getAttribute('data-item'); DMH.app.render(); return; }

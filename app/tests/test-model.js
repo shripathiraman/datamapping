@@ -859,6 +859,63 @@ testAsync('US-06 AC-3 The .xlsx export reads back with é, ü, € and leading z
   });
 });
 
+/* ---------------- US-24 · when will a change show on the portal (FR-5, FR-16) ---------------- */
+
+function whenFixture(jobB) {
+  var EXTB = { id: 'T-EXT-EXT.SNAP', layer: 'EXTRACT', schema: 'EXT', name: 'SNAP', columns: [{ id: 'C-S1', name: 'S1', type: 'DECIMAL(18,2)' }] };
+  var master = doc({ tables: WM.collections.tables.concat([EXTB]),
+    screens: [{ id: 'P-1', app: 'DWA_PORTAL', name: 'Commitment summary', extTables: [EXT2.id] }, { id: 'P-2', app: 'DWA_PORTAL', name: 'Snapshot', extTables: [EXTB.id] }],
+    screenFields: [{ id: 'P-1-F01', screen: 'P-1', label: 'Unfunded' }, { id: 'P-2-F01', screen: 'P-2', label: 'Unfunded' }] });
+  var cfg = doc({ settings: [{ id: 'main', syncMinutes: 5 }],
+    jobs: [{ id: 'J2', name: 'JOB_EXT_COMMIT', schedule: { type: 'daily', times: ['06:00'], days: [1, 2, 3, 4, 5] } },
+      { id: 'J3', name: 'JOB_EXT_SNAP', schedule: jobB || { type: 'daily', times: ['07:30'], days: [1, 2, 3, 4, 5] } }] });
+  var m = { id: 'MAP-1', workflow: 'approved', ext: [{ table: EXT2.id, column: 'C-EOK', job: 'J2' }], portalFields: ['P-1-F01'] };
+  return { master: master, cfg: cfg, m: m };
+}
+var MON_0210 = new Date(2026, 11, 14, 2, 10);   // Monday 14 Dec 2026, 02:10 local
+var MON_1410 = new Date(2026, 11, 14, 14, 10);
+var FRI_1410 = new Date(2026, 11, 18, 14, 10);
+
+test('US-24 AC-1 Steps: DWH after the sync, the job\'s next run, the portal, and a one-line answer', function () {
+  var f = whenFixture();
+  var w = model.whenShows(f.m, f.master, f.cfg, MON_0210);
+  eq(model.whenText(w.dwhAt), 'Mon 14 Dec, 02:15');
+  eq(model.whenText(w.jobs[0].runAt), 'Mon 14 Dec, 06:00');
+  eq(model.whenText(w.screens[0].showsAt), 'Mon 14 Dec, 06:00');
+  eq(w.answer, 'A change made Mon 14 Dec, 02:10 shows on Commitment summary from Mon 14 Dec, 06:00 (after JOB_EXT_COMMIT).');
+});
+
+test('US-24 AC-2 After the run: the next working day\'s run (Friday afternoon gives Monday)', function () {
+  var f = whenFixture();
+  eq(model.whenText(model.whenShows(f.m, f.master, f.cfg, MON_1410).screens[0].showsAt), 'Tue 15 Dec, 06:00');
+  eq(model.whenText(model.whenShows(f.m, f.master, f.cfg, FRI_1410).screens[0].showsAt), 'Mon 21 Dec, 06:00');
+  eq(model.whenText(model.nextRun({ type: 'interval', minutes: 30 }, new Date(2026, 11, 14, 2, 15))), 'Mon 14 Dec, 02:30');
+});
+
+test('US-24 AC-3 Two extraction targets with different jobs: each portal screen gets its own time', function () {
+  var f = whenFixture();
+  f.m.ext.push({ table: 'T-EXT-EXT.SNAP', column: 'C-S1', job: 'J3' });
+  f.m.portalFields.push('P-2-F01');
+  var w = model.whenShows(f.m, f.master, f.cfg, MON_0210);
+  eq(w.screens.map(function (x) { return [x.screenName, model.whenText(x.showsAt), x.exact]; }),
+    [['Commitment summary', 'Mon 14 Dec, 06:00', true], ['Snapshot', 'Mon 14 Dec, 07:30', true]]);
+  // without the screen's extraction tables it waits for every job of the mapping
+  delete f.master.collections.screens[0].extTables;
+  var x = model.whenShows(f.m, f.master, f.cfg, MON_0210).screens[0];
+  eq([model.whenText(x.showsAt), x.exact], ['Mon 14 Dec, 07:30', false]);
+});
+
+test('US-24 AC-4 A job with no schedule is named and the time is not guessed', function () {
+  var f = whenFixture({ type: 'none' });
+  f.m.ext = [{ table: 'T-EXT-EXT.SNAP', column: 'C-S1', job: 'J3' }];
+  f.m.portalFields = ['P-2-F01'];
+  var w = model.whenShows(f.m, f.master, f.cfg, MON_0210);
+  eq(w.screens[0].showsAt, null);
+  eq(w.answer, 'The time cannot be worked out: JOB_EXT_SNAP has no schedule in the jobs register.');
+  f.m.notExtracted = true; f.m.ext = [];
+  eq(model.whenShows(f.m, f.master, f.cfg, MON_0210).answer, 'Not extracted yet: a change does not reach the portal.');
+});
+
 /** A ZIP whose entries are already deflated (method 8), as Excel writes them. */
 function deflatedZip(files) {
   var parts = [], central = [], off = 0;
