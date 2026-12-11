@@ -5,8 +5,8 @@
  * Hub admins and change managers register releases (name, go-live date,
  * Planned or Live) and, under each, CRs (key, title, Jira link, and the
  * objects the CR changes). A CR page lists those objects, the mappings
- * created or changed for it with their review status, and its saved impact
- * analyses. Go live shows in a dialog how many mappings will be flagged Needs
+ * created or changed for it with their review status, and the impact
+ * analyses saved for it (US-21). Go live shows in a dialog how many mappings will be flagged Needs
  * re-check, then makes the release Live and current in one save.
  *
  * Address: #dmh:releases, #dmh:cr/<CR key>.
@@ -84,14 +84,17 @@
     var isNew = !c;
     c = c || { release: releaseId || '' };
     var planned = model.releases(config()).filter(function (r) { return r.status !== 'Live' || r.id === c.release; });
+    var cur = model.get(config(), 'releases', c.release);
+    // A CR of a live release stays there: Go live froze it on that release (Codex finding on PR 19).
+    var locked = !isNew && cur && cur.status === 'Live';
     var lines = (c.objects || []).map(function (k) { return model.objectLabel(master(), config(), k); }).join('\n');
     ui.modal(isNew ? 'Add a CR' : 'Edit ' + c.key, '<form class="dmh-form" novalidate>' +
       ui.row('CR key *', 'key', '<input name="key" value="' + esc(c.key || '') + '" placeholder="CR-2481" autocomplete="off"' + (isNew ? '' : ' readonly') + '>',
         isNew ? 'As in Jira. The hub never writes to Jira.' : 'The key cannot change: mappings refer to it.') +
       ui.row('Title', 'title', '<input name="title" value="' + esc(c.title || '') + '" autocomplete="off">') +
-      ui.row('Release *', 'release', '<select name="release"><option value="">Choose release</option>' + planned.map(function (r) {
+      ui.row('Release *', 'release', '<select name="release"' + (locked ? ' disabled' : '') + '><option value="">Choose release</option>' + planned.map(function (r) {
         return '<option value="' + esc(r.id) + '"' + (r.id === c.release ? ' selected' : '') + '>' + esc(r.name + ' · ' + day(r.goLive)) + '</option>';
-      }).join('') + '</select>') +
+      }).join('') + '</select>', locked ? cur.name + ' is live, so this CR stays in it.' : '') +
       ui.row('Jira link', 'link', '<input name="link" value="' + esc(c.link || '') + '" placeholder="https://jira.example.com/browse/CR-2481" autocomplete="off">') +
       ui.row('Objects this CR changes', 'objects', '<textarea name="objects" rows="5" data-test="cr-objects">' + esc(lines) + '</textarea>',
         'One per line: TABLE.COLUMN, a table, a screen ID, a field ID or a job. The columns and fields of mappings made for this CR count too, without listing them here.') +
@@ -104,7 +107,7 @@
       n.key = String(f.key.value || '').trim().toUpperCase();
       n.id = c.id || n.key;
       n.title = f.title.value.trim();
-      n.release = f.release.value;
+      n.release = locked ? c.release : f.release.value;
       n.link = f.link.value.trim();
       var objs = readObjects(f.objects.value);
       n.objects = objs.keys;
@@ -164,7 +167,7 @@
     var live = r.status === 'Live';
     var rows = crs.map(function (c) {
       var maps = model.crMappings(mappings(), c.key);
-      var objs = model.crObjectKeys(c, mappings());
+      var objs = model.crObjectKeys(c, mappings(), config());
       return '<tr data-test="cr-row" data-cr="' + esc(c.key) + '"><td><a class="dmh-link dmh-mono" href="' + ui.href('cr', c.key) + '">' + esc(c.key) + '</a></td>' +
         '<td>' + esc(c.title || '') + '</td><td>' + plural(maps.length, 'mapping') + '</td><td>' + plural(objs.length, 'object') + '</td></tr>';
     }).join('');
@@ -222,12 +225,20 @@
       }
       var r = model.get(config(), 'releases', c.release);
       var maps = model.crMappings(mappings(), c.key);
-      var keys = model.crObjectKeys(c, mappings());
+      var keys = model.crObjectKeys(c, mappings(), config());
       var listed = c.objects || [];
       var manage = canManage();
+      var saved = model.analyses(config(), { cr: c.key });
+      var fromAnalysis = [];
+      saved.forEach(function (a) { (a.objects || []).forEach(function (k) { if (fromAnalysis.indexOf(k) === -1) { fromAnalysis.push(k); } }); });
       var objs = keys.map(function (k) {
         return '<li data-test="cr-object"><span class="dmh-mono">' + esc(model.objectLabel(master(), config(), k)) + '</span> <span class="dmh-tag">' +
-          (listed.indexOf(k) !== -1 ? 'listed on the CR' : 'from a mapping') + '</span></li>';
+          (listed.indexOf(k) !== -1 ? 'listed on the CR' : fromAnalysis.indexOf(k) !== -1 ? 'from a saved analysis' : 'from a mapping') + '</span></li>';
+      }).join('');
+      var savedRows = saved.map(function (a) {
+        var n = ((a.result && a.result.rows) || []).length;
+        return '<li data-test="cr-analysis" data-analysis="' + esc(a.id) + '"><a class="dmh-link" href="' + ui.href('analysis', a.id) + '">' + esc(a.name) + '</a> ' +
+          '<span class="dmh-muted">' + plural(n, 'mapping') + ' affected · saved by ' + esc(a.savedBy || '') + ', ' + esc(ui.when(a.savedAt)) + '</span></li>';
       }).join('');
       var rows = maps.map(function (m) {
         return '<tr data-test="cr-mapping" data-map="' + esc(m.id) + '"><td><a class="dmh-link" href="' + ui.href('mapping', m.id) + '">' + esc(m.field) + '</a>' +
@@ -243,7 +254,8 @@
         (keys.length ? '<button type="button" class="dmh-btn" data-act="impact" data-test="cr-impact">Impact analysis for this CR</button>' : '') + '</div></div>' +
         '<div class="dmh-two"><div class="dmh-card" data-test="cr-objects-card"><h2>Objects this CR changes <span class="dmh-count">' + keys.length + '</span></h2>' +
         (objs ? '<ul class="dmh-plain">' + objs + '</ul>' : '<p class="dmh-empty">None listed and no mapping made for it yet. Go live of its release flags nothing for this CR.</p>') + '</div>' +
-        '<div class="dmh-card" data-test="cr-analyses"><h2>Saved impact analyses</h2><p class="dmh-empty">None saved for this CR yet.</p></div></div>' +
+        '<div class="dmh-card" data-test="cr-analyses"><h2>Saved impact analyses <span class="dmh-count">' + saved.length + '</span></h2>' +
+        (savedRows ? '<ul class="dmh-plain">' + savedRows + '</ul>' : '<p class="dmh-empty">None saved for this CR yet. In Impact analysis, use Save this analysis and link it to ' + esc(c.key) + '.</p>') + '</div></div>' +
         '<div class="dmh-card"><h2>Mappings created or changed for it <span class="dmh-count">' + maps.length + '</span></h2>' +
         (rows ? '<table class="dmh-table" data-test="cr-mappings"><thead><tr><th>Mapping</th><th>Status</th><th>Version</th></tr></thead><tbody>' + rows + '</tbody></table>'
           : '<p class="dmh-empty">No mapping names this CR yet. Pick it as Linked CR in the mapping wizard.</p>') + '</div>';

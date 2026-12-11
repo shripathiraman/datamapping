@@ -152,6 +152,7 @@
       case 'settings': return 'Hub settings';
       case 'releases': return 'Release ' + (r.name || r.id);
       case 'crs': return r.key || r.id;
+      case 'analyses': return 'Saved analysis ' + (r.name || r.id);
       case 'mappings': return 'Mapping ' + r.id + (r.field ? ' ' + r.field : '');
       default: return coll + ' ' + r.id;
     }

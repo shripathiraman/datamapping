@@ -9,7 +9,12 @@
  * checklist) and Operations (portal screens, when it shows, a draft message).
  * Only recorded mappings are checked, and the live version of each.
  *
- * Address: #dmh:impact, #dmh:impact/<mapping id> (start from that mapping's columns).
+ * An analysis can be saved with a name and a link to a CR, release or
+ * incident (FR-25; US-21): it keeps its result as it was, and Re-run shows
+ * the current one.
+ *
+ * Address: #dmh:impact, #dmh:impact/<mapping id> (start from that mapping's columns),
+ * #dmh:analysis/<saved analysis id>.
  */
 (function (DMH) {
   'use strict';
@@ -130,6 +135,74 @@
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 0);
   }
 
+  /* ---- Saved analyses (FR-25; US-21) ---- */
+
+  function saveBar() {
+    return '<div class="dmh-form-actions dmh-save-bar"><span class="dmh-muted">Keep this result on record, linked to a CR, a release or an incident.</span>' +
+      '<button type="button" class="dmh-btn dmh-primary" data-act="save" data-write data-test="save-analysis">Save this analysis</button></div>';
+  }
+
+  function savedList() {
+    var list = model.analyses(config()).slice(0, 10);
+    if (!list.length) { return ''; }
+    return '<div class="dmh-card" data-test="saved-analyses"><h2>Saved analyses</h2><table class="dmh-table"><thead><tr><th>Name</th><th>Linked to</th>' +
+      '<th>Mappings affected</th><th>Saved</th></tr></thead><tbody>' + list.map(function (a) {
+        return '<tr data-test="saved-row" data-analysis="' + esc(a.id) + '"><td><a class="dmh-link" href="' + ui.href('analysis', a.id) + '">' + esc(a.name) + '</a></td>' +
+          '<td>' + esc(model.linkText(config(), a) || '—') + '</td><td>' + ((a.result && a.result.rows) || []).length + '</td>' +
+          '<td>' + esc((a.savedBy || '') + ', ' + ui.when(a.savedAt)) + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+
+  function linkFields(kind, id, cr) {
+    var crs = model.crs(config());
+    var rels = model.releases(config());
+    var radios = model.LINK_KINDS.map(function (k) {
+      return '<label class="dmh-choice"><input type="radio" name="linkKind" value="' + k.id + '"' + (k.id === kind ? ' checked' : '') + ' data-link-kind> ' + esc(k.label) + '</label>';
+    }).join('');
+    return '<div class="dmh-row" data-row="linkKind"><span class="dmh-label">Link it to</span>' + radios + '</div>' +
+      '<div data-link="cr"' + (kind === 'cr' ? '' : ' hidden') + '>' + ui.row('CR *', 'linkCr', '<select name="linkCr"><option value="">Choose CR</option>' + crs.map(function (c) {
+        return '<option value="' + esc(c.key) + '"' + (c.key === (kind === 'cr' ? id : cr) ? ' selected' : '') + '>' + esc(c.key + (c.title ? ' · ' + c.title : '')) + '</option>';
+      }).join('') + '</select>', crs.length ? '' : 'No CRs registered yet: add them on Releases & CRs.') + '</div>' +
+      '<div data-link="release"' + (kind === 'release' ? '' : ' hidden') + '>' + ui.row('Release *', 'linkRelease', '<select name="linkRelease"><option value="">Choose release</option>' + rels.map(function (r) {
+        return '<option value="' + esc(r.id) + '"' + (kind === 'release' && r.id === id ? ' selected' : '') + '>' + esc(r.name) + '</option>';
+      }).join('') + '</select>') + '</div>' +
+      '<div data-link="incident"' + (kind === 'incident' ? '' : ' hidden') + '>' + ui.row('Incident *', 'linkIncident', '<input name="linkIncident" value="' + esc(kind === 'incident' ? id : '') + '" placeholder="e.g. INC-20431" autocomplete="off">') + '</div>';
+  }
+
+  function saveAnalysis(chosen, label, res) {
+    var s = st();
+    var change = model.changeType(s.change);
+    var kind = s.cr ? 'cr' : '';
+    ui.modal('Save this analysis', '<form class="dmh-form" novalidate>' +
+      ui.row('Name *', 'name', '<input name="name" value="' + esc(change.label + ': ' + label) + '" autocomplete="off">') +
+      linkFields(kind, s.cr || '', s.cr) +
+      '<p class="dmh-hint">The result is kept as it is now. Later changes to mappings do not change it; Re-run shows the current result.</p></form>', [
+      { label: 'Save', act: 'ok', primary: true }, { label: 'Cancel', act: 'cancel' }
+    ], function (act, dlg) {
+      if (act !== 'ok') { return true; }
+      var f = dlg.querySelector('form');
+      var k = (f.querySelector('[name=linkKind]:checked') || {}).value || '';
+      var a = {
+        id: model.newId('IA', function (id) { return !!model.get(config(), 'analyses', id); }),
+        name: f.name.value.trim(),
+        link: k ? { kind: k, id: k === 'cr' ? f.linkCr.value : k === 'release' ? f.linkRelease.value : f.linkIncident.value.trim() } : null,
+        objects: chosen.map(function (o) { return o.key; }),
+        change: s.change, newType: s.change === 'type' ? s.newType : '',
+        result: model.analysisSnapshot(res),
+        savedBy: state.user, savedAt: new Date().toISOString()
+      };
+      if (!a.link) { delete a.link; }
+      if (!ui.showErrors(f, model.checkAnalysis(config(), a))) { return false; }
+      var where = model.linkText(config(), a);
+      return ui.save('config', [ui.put('analyses', a)], 'Analysis saved' + (where ? ' · linked to ' + where : ''));
+    });
+    var d = state.root.querySelector('dialog.dmh-dialog');
+    d.onchange = function (e) {
+      if (!e.target.hasAttribute('data-link-kind')) { return; }
+      d.querySelectorAll('[data-link]').forEach(function (el) { el.hidden = el.getAttribute('data-link') !== e.target.value; });
+    };
+  }
+
   screens.impact = {
     render: function (main, route) {
       var s = st();
@@ -172,7 +245,7 @@
       var body = '';
       if (res && res.nothing) {
         body = '<div class="dmh-card" data-test="results"><p class="dmh-note" data-test="nothing"><b>Nothing recorded depends on ' + esc(label) + '.</b> ' +
-          'Only recorded mappings are checked: something not yet recorded in the hub may still use it.</p></div>';
+          'Only recorded mappings are checked: something not yet recorded in the hub may still use it.</p>' + saveBar() + '</div>';
       } else if (res) {
         var tabs = VIEWS.map(function (v) {
           return '<button type="button" class="dmh-tab' + (v.id === s.view ? ' dmh-tab-on' : '') + '" data-view="' + v.id + '" data-test="view-' + v.id + '">' + esc(v.label) + '</button>';
@@ -182,11 +255,11 @@
           '<h2 data-test="headline">' + res.rows.length + ' mapping' + (res.rows.length > 1 ? 's' : '') + ' affected by ' + esc(change.verb) + ' ' + esc(label) + '</h2>' +
           '<p class="dmh-muted" data-test="effect">' + esc(change.effect.charAt(0).toUpperCase() + change.effect.slice(1)) + '.' +
           (res.portal.length ? ' ' + res.portal.length + ' portal screen' + (res.portal.length > 1 ? 's' : '') + ' affected.' : ' No portal screen affected.') + '</p>' +
-          '<div class="dmh-tabs dmh-impact-views" data-test="views">' + tabs + '</div><div data-test="view" data-view="' + esc(s.view) + '">' + view + '</div></div>';
+          '<div class="dmh-tabs dmh-impact-views" data-test="views">' + tabs + '</div><div data-test="view" data-view="' + esc(s.view) + '">' + view + '</div>' + saveBar() + '</div>';
       } else {
         body = '<div class="dmh-placeholder" data-test="impact-empty"><p>Choose what is changing to see what depends on it.</p></div>';
       }
-      main.innerHTML = head + form + body;
+      main.innerHTML = head + form + body + savedList();
 
       var pick = main.querySelector('[data-test=pick]');
       function addPicked() {
@@ -203,7 +276,7 @@
           // US-19 AC-3: the CR's objects (listed, and from its mappings) become the start list.
           var c = model.crOf(config(), fc.value);
           s.cr = c ? c.key : '';
-          if (c) { s.keys = model.crObjectKeys(c, mappings()); s.unmatched = []; s.from = null; }
+          if (c) { s.keys = model.crObjectKeys(c, mappings(), config()); s.unmatched = []; s.from = null; }
           DMH.app.render();
         };
       }
@@ -224,6 +297,7 @@
             .filter(function (l) { return l && !add(l); });
           DMH.app.render();
         }
+        if (act === 'save') { saveAnalysis(chosen, label, res); }
         if (act === 'export') { download('impact-checklist.csv', model.checklistCsv(res)); ui.toast('Test checklist downloaded'); }
         if (act === 'copy-message') {
           var text = main.querySelector('[data-test=message]').value;
@@ -231,6 +305,68 @@
           if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(text).then(function () { ui.toast('Message copied'); }, function () { ui.toast('Select the text and copy it', true); });
           } else { ui.toast('Select the text and copy it', true); }
+        }
+      };
+    }
+  };
+  /* One saved analysis, as it was saved (US-21 AC-2). Address: #dmh:analysis/<id>. */
+  screens.analysis = {
+    nav: 'impact',
+    render: function (main, route) {
+      var a = model.get(config(), 'analyses', route.id);
+      if (!a) {
+        main.innerHTML = '<div class="dmh-placeholder" data-test="not-found"><h2>Saved analysis ' + esc(route.id || '') + ' not found</h2>' +
+          '<p><a class="dmh-link" href="' + ui.href('impact') + '">Impact analysis</a></p></div>';
+        return;
+      }
+      if (!state.analysisView || state.analysisView.id !== a.id) { state.analysisView = { id: a.id, view: 'ba' }; }
+      var v = state.analysisView;
+      var res = model.clone(a.result || { rows: [], owners: [], portal: [], jobs: [], retest: [], nothing: true });
+      res.change = model.changeType(a.change);
+      var labels = (a.objects || []).map(function (k) { return model.objectLabel(master(), config(), k); });
+      var label = startLabel(labels.map(function (l) { return { label: l }; }));
+      var l = a.link || {};
+      var linkHtml = l.kind === 'cr' ? '<a class="dmh-link" href="' + ui.href('cr', l.id) + '" data-test="analysis-link">' + esc(l.id) + '</a>'
+        : '<span data-test="analysis-link">' + esc(model.linkText(config(), a) || 'nothing') + '</span>';
+      var mayDelete = state.canWrite !== false && (String(a.savedBy || '').toLowerCase() === String(state.user).toLowerCase() || state.isAdmin);
+      var tabs = VIEWS.map(function (x) {
+        return '<button type="button" class="dmh-tab' + (x.id === v.view ? ' dmh-tab-on' : '') + '" data-view="' + x.id + '" data-test="view-' + x.id + '">' + esc(x.label) + '</button>';
+      }).join('');
+      var view = res.nothing ? '<p class="dmh-note" data-test="nothing">Nothing recorded depended on ' + esc(label) + ' when it was saved.</p>'
+        : v.view === 'dev' ? devView(res) : v.view === 'ops' ? opsView(res, label) : baView(res);
+      main.innerHTML = '<div class="dmh-card dmh-maphead" data-test="analysis-head"><div>' +
+        '<div class="dmh-eyebrow"><a class="dmh-link" href="' + ui.href('impact') + '">Impact analysis</a> · saved analysis</div>' +
+        '<h1 data-test="analysis-name">' + esc(a.name) + '</h1>' +
+        '<p class="dmh-muted">Linked to ' + linkHtml + ' · saved by ' + esc(a.savedBy || '') + ', ' + esc(ui.when(a.savedAt)) + '</p>' +
+        '<p>' + esc(res.change.label) + (a.newType ? ' to ' + esc(a.newType) : '') + ' of ' + labels.map(function (x) { return '<span class="dmh-mono">' + esc(x) + '</span>'; }).join(', ') + '</p></div>' +
+        '<div class="dmh-head-actions"><button type="button" class="dmh-btn dmh-primary" data-act="rerun" data-test="rerun">Re-run</button>' +
+        (mayDelete ? '<button type="button" class="dmh-btn dmh-danger" data-act="delete" data-write data-test="delete-analysis">Delete</button>' : '') + '</div></div>' +
+        '<div class="dmh-note" data-test="frozen-note">This is the result as it was saved. Mappings changed since then are not in it: Re-run shows the current result.</div>' +
+        '<div class="dmh-card" data-test="results"><h2 data-test="headline">' + res.rows.length + ' mapping' + (res.rows.length === 1 ? '' : 's') + ' affected</h2>' +
+        (res.nothing ? '' : '<div class="dmh-tabs dmh-impact-views" data-test="views">' + tabs + '</div>') +
+        '<div data-test="view" data-view="' + esc(v.view) + '">' + view + '</div></div>';
+      main.onclick = function (e) {
+        var t = e.target.closest('[data-view]');
+        if (t && t.tagName === 'BUTTON') { v.view = t.getAttribute('data-view'); DMH.app.render(); return; }
+        var b = e.target.closest('[data-act]');
+        if (!b || b.disabled) { return; }
+        var act = b.getAttribute('data-act');
+        if (act === 'rerun') {
+          state.impact = { keys: (a.objects || []).slice(), change: a.change, newType: a.newType || '', view: v.view, unmatched: [], from: null,
+            cr: l.kind === 'cr' ? l.id : '' };
+          ui.go('impact');
+        }
+        if (act === 'export') { download('impact-checklist.csv', model.checklistCsv(res)); ui.toast('Test checklist downloaded'); }
+        if (act === 'copy-message') {
+          var text = main.querySelector('[data-test=message]').value;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(function () { ui.toast('Message copied'); }, function () { ui.toast('Select the text and copy it', true); });
+          } else { ui.toast('Select the text and copy it', true); }
+        }
+        if (act === 'delete') {
+          ui.confirm('Delete this saved analysis?', '<p>' + esc(a.name) + ' is removed' + (l.kind ? ' from ' + esc(model.linkText(config(), a)) : '') + '. This cannot be undone.</p>', 'Delete', 'Cancel', true)
+            .then(function (ok) { return ok && ui.save('config', [ui.del('analyses', a)], 'Saved analysis deleted'); })
+            .then(function (done) { if (done) { ui.go('impact'); } });
         }
       };
     }

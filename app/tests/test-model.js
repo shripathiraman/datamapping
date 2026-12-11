@@ -781,6 +781,49 @@ test('FR-18 Approve records the current release as last verified', function () {
   eq(model.approve(m, 'B', '2027-01-01T00:00:00Z').verifiedRelease, undefined);
 });
 
+/* ---------------- US-21 · saved impact analyses (FR-25, FR-35) ---------------- */
+
+test('US-21 AC-1 Save checks: a name, an existing CR or release, an incident reference', function () {
+  var f = relFixture();
+  ok(model.checkAnalysis(f.cfg, { name: '' }).name, 'name');
+  ok(model.checkAnalysis(f.cfg, { name: 'x', link: { kind: 'cr', id: 'CR-9999' } }).linkCr, 'unknown CR');
+  ok(model.checkAnalysis(f.cfg, { name: 'x', link: { kind: 'release', id: 'REL-X' } }).linkRelease, 'unknown release');
+  ok(model.checkAnalysis(f.cfg, { name: 'x', link: { kind: 'incident', id: ' ' } }).linkIncident, 'incident ref');
+  eq(model.checkAnalysis(f.cfg, { name: 'x', link: { kind: 'cr', id: 'cr-2481' } }), {});
+  eq(model.checkAnalysis(f.cfg, { name: 'x' }), {}, 'no link is fine');
+});
+
+test('US-21 AC-2 The saved result is a copy: later mapping changes do not change it', function () {
+  var f = relFixture();
+  var objs = model.impactObjects(WM, f.cfg).filter(function (o) { return o.key === 'column:' + COMMITMENT.id + '|C-AMOUNT'; });
+  var res = model.impact(f.maps, WM, f.cfg, { objects: objs, change: 'type' });
+  var snap = model.analysisSnapshot(res);
+  ok(snap.rows.length === 2 && snap.change === 'type', JSON.stringify(snap.rows.map(function (r) { return r.m; })));
+  ok(snap.rows.every(function (r) { return Object.keys(r.m).join() === 'id,field'; }), 'no whole mapping records');
+  f.maps.collections.mappings[0].field = 'Renamed';
+  f.maps.collections.mappings[0].app = [];
+  ok(snap.rows.some(function (r) { return r.m.field === 'Net unfunded'; }), 'copy kept');
+  eq(model.impact(f.maps, WM, f.cfg, { objects: objs, change: 'type' }).rows.length, 1, 're-run shows the current result');
+});
+
+test('US-21 / FR-35 An analysis saved for a CR adds its objects to the CR and to Go live', function () {
+  var f = relFixture();
+  f.maps.collections.mappings = [f.rec];           // no mapping made for CR-2481 now
+  var cr = model.crOf(f.cfg, 'CR-2481');
+  eq(model.crObjectKeys(cr, f.maps, f.cfg), []);
+  var rel = model.get(f.cfg, 'releases', 'REL-B');
+  eq(model.goLivePreview(rel, f.cfg, f.maps, WM).flagged.length, 0, 'nothing before');
+  f.cfg.collections.analyses = [{ id: 'IA-1', name: 'Called amount precision', link: { kind: 'cr', id: 'CR-2481' }, objects: ['column:' + COMMITMENT.id + '|C-AMOUNT'], savedAt: '2026-12-11T09:00:00Z' }];
+  eq(model.crObjectKeys(cr, f.maps, f.cfg), ['column:' + COMMITMENT.id + '|C-AMOUNT']);
+  eq(model.goLivePreview(rel, f.cfg, f.maps, WM).flagged.map(function (m) { return m.id; }), ['MAP-009']);
+  eq(model.analyses(f.cfg, { cr: 'cr-2481' }).length, 1);
+  eq(model.linkText(f.cfg, f.cfg.collections.analyses[0]), 'CR-2481');
+  // linked to the release itself
+  f.cfg.collections.analyses[0].link = { kind: 'release', id: 'REL-B' };
+  eq(model.linkText(f.cfg, f.cfg.collections.analyses[0]), 'Release R25.2');
+  eq(model.goLivePreview(rel, f.cfg, f.maps, WM).flagged.length, 1, 'release link counts too');
+});
+
 /** A ZIP whose entries are already deflated (method 8), as Excel writes them. */
 function deflatedZip(files) {
   var parts = [], central = [], off = 0;
