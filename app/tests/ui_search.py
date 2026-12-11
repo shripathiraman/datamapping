@@ -116,7 +116,8 @@ def _(app):
     base = json.loads(make_dummy.attachments()[MP]["body"])["collections"]["mappings"][0]
     many = []
     for n in range(2000):
-        m = dict(base, id="MAP-%04d" % (5000 + n), field="Field number %d" % n)
+        # no version history: the mock keeps attachments in localStorage (about 5 MB), and search does not read it
+        m = dict(base, id="MAP-%04d" % (5000 + n), field="Field number %d" % n, history=[])
         many.append(m)
     app.open(sample(many), hash="#dmh:search")
     check("Showing the first 100" in app.text("[data-test=more-results]"), "draws 100 rows at a time")

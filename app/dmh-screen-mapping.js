@@ -100,6 +100,44 @@
     return x ? new Date(Number(x[1]), Number(x[2]) - 1, Number(x[3]), Number(x[4]), Number(x[5])) : null;
   }
 
+  /** History and Compare versions (FR-17, FR-40; US-27). Versions are listed, never deleted. */
+  function historyCard(m) {
+    var vs = model.versions(m, master(), config());
+    if (!vs.length) { return ''; }
+    var sel = state.mapSel;
+    var withContent = vs.filter(function (v) { return v.content; });
+    if (sel.cmpA == null || sel.cmpB == null) {
+      sel.cmpB = withContent.length ? withContent[0].version : null;
+      sel.cmpA = withContent.length > 1 ? withContent[1].version : sel.cmpB;
+    }
+    var rows = vs.map(function (v) {
+      var who = v.verifiedFor ? esc(v.verifiedBy) : esc(v.by) + (v.approvedBy && v.approvedBy !== v.by ? ' <span class="dmh-muted">(approved by ' + esc(v.approvedBy) + ')</span>' : '');
+      return '<tr data-test="version-row" data-version="' + v.version + '"><td class="dmh-mono">v' + v.version + (v.version === m.version || (!m.version && v.version === 1) ? ' <span class="dmh-badge dmh-badge-ok">Live</span>' : '') + '</td>' +
+        '<td>' + esc(ui.when(v.at) || '—') + '</td><td>' + who + '</td><td data-test="version-summary">' + esc(v.summary) + '</td></tr>';
+    }).join('');
+    function pick(name, val) {
+      return '<select name="' + name + '" data-test="' + name + '">' + withContent.map(function (v) {
+        return '<option value="' + v.version + '"' + (v.version === val ? ' selected' : '') + '>v' + v.version + '</option>';
+      }).join('') + '</select>';
+    }
+    var cmp = '';
+    if (withContent.length > 1) {
+      var res = model.compareVersions(m, sel.cmpA, sel.cmpB, master(), config()) || [];
+      var lo = Math.min(sel.cmpA, sel.cmpB), hi = Math.max(sel.cmpA, sel.cmpB);
+      cmp = '<div class="dmh-compare" data-test="compare"><h3>Compare versions</h3><p class="dmh-inline">Compare ' + pick('cmpA', sel.cmpA) + ' with ' + pick('cmpB', sel.cmpB) + '</p>' +
+        (lo === hi ? '<p class="dmh-muted" data-test="compare-same">Choose two different versions.</p>'
+          : !res.length ? '<p class="dmh-muted" data-test="compare-none">v' + lo + ' and v' + hi + ' have the same content.</p>'
+          : '<table class="dmh-table dmh-diff" data-test="compare-table"><thead><tr><th></th><th>Before (v' + lo + ')</th><th>After (v' + hi + ')</th></tr></thead><tbody>' +
+            res.map(function (d) {
+              return '<tr data-test="compare-row"><th>' + esc(d.label) + '</th><td class="dmh-old">' + esc(d.before || '—') + '</td><td class="dmh-new">' + esc(d.after || '—') + '</td></tr>';
+            }).join('') + '</tbody></table>') + '</div>';
+    } else if (vs.length > 1) {
+      cmp = '<p class="dmh-muted" data-test="compare-unavailable">Versions approved before version history was stored cannot be compared.</p>';
+    }
+    return '<div class="dmh-card" data-test="history"><h2>History</h2><table class="dmh-table" data-test="versions"><thead><tr><th>Version</th><th>Date</th><th>Author</th><th>Summary</th></tr></thead><tbody>' +
+      rows + '</tbody></table>' + cmp + '</div>';
+  }
+
   function timingCard(m) {
     if (!state.whenAt || state.whenAt.id !== m.id) { state.whenAt = { id: m.id, value: localValue(new Date()) }; }
     var at = parseLocal(state.whenAt.value) || new Date();
@@ -197,11 +235,15 @@
         '<tr><th>Last verified release</th><td data-test="verified">' + esc(m.verifiedRelease || 'Not verified yet') +
           (m.verifiedBy ? ' <span class="dmh-muted">(' + esc(m.verifiedBy) + ', ' + esc(ui.when(m.verifiedAt)) + ')</span>' : '') + '</td></tr>' +
         '<tr><th>Version</th><td data-test="version">' + esc(String(m.version || (model.isLive(m) ? 1 : 0) || '—')) + '</td></tr>' +
-        '<tr><th>Last saved</th><td>' + esc((m.updatedBy || '') + (m.updatedAt ? ', ' + ui.when(m.updatedAt) : '')) + '</td></tr></table></div></div>';
+        '<tr><th>Last saved</th><td>' + esc((m.updatedBy || '') + (m.updatedAt ? ', ' + ui.when(m.updatedAt) : '')) + '</td></tr></table></div></div>' +
+        historyCard(m);
 
       main.querySelectorAll('img[data-shot]').forEach(function (img) {
         DMH.store.imageUrl(img.getAttribute('data-shot'), Number(img.getAttribute('data-ver'))).then(function (u) { img.src = u; },
           function () { img.alt = 'Screenshot could not be loaded'; });
+      });
+      main.querySelectorAll('select[name=cmpA], select[name=cmpB]').forEach(function (s) {
+        s.onchange = function () { state.mapSel[s.name] = Number(s.value); DMH.app.render(); };
       });
       var whenInput = main.querySelector('[data-test=when-at]');
       if (whenInput) {

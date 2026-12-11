@@ -523,7 +523,7 @@
           n.approvedBy = user; n.approvedAt = now;
           if (release) { n.verifiedRelease = release; }
           n.importBatch = b.id;
-          n.history = [{ version: 1, approvedBy: user, approvedAt: now, submittedBy: b.submittedBy }];
+          n.history = [{ version: 1, approvedBy: user, approvedAt: now, submittedBy: b.submittedBy, submittedAt: b.submittedAt, content: model.snapshot(n) }];
           out.push({ coll: 'mappings', record: n, original: null });
         }
       });

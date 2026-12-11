@@ -457,7 +457,7 @@ test('Pending change: the live version stays, the proposed view overlays it, app
   eq(d, ['Description']);
   var a = model.approve(r, 'R', '2026-12-09T10:00:00Z');
   ok(!a.pending && a.description === 'new' && a.version === 3 && a.approvedBy === 'R' && a.workflow === 'approved', 'approved');
-  eq(a.history.length, 1);
+  eq(a.history.map(function (h) { return h.version; }), [2, 3], 'the old live version is written down first (FR-40)');
   eq(r.description, 'old', 'approve does not change its input');
 });
 
@@ -993,6 +993,65 @@ test('US-26 AC-4 Activity: the last 10 changes, newest first, with who; one line
   eq(model.activity(doc({ mappings: many }), f.master, f.cfg, 10).length, 10);
   f.cfg.collections.releases = [{ id: 'REL-1', name: 'R25.2', status: 'Live', liveAt: '2026-12-06T18:00:00.000Z', liveBy: 'M. Lee', objects: [] }];
   eq(model.activity(f.maps, f.master, f.cfg, 10)[0].text, 'took R25.2 live');
+});
+
+/* ---------------- US-27 · versions: history and compare (FR-17, FR-40) ---------------- */
+
+function approveChange(m, edit, who, at) {
+  var w = Object.assign(model.snapshot(m), edit, { workflow: 'review', submittedBy: who, submittedAt: at });
+  return model.approve(model.withPending(m, w), 'J. Weber', at.replace('T09', 'T10'));
+}
+function versioned() {
+  var f = dashFixture();
+  var m = f.maps.collections.mappings[0];
+  delete m.history;                                   // an old record: nothing kept
+  m = approveChange(m, { description: 'one' }, 'A. Rossi', '2026-12-01T09:00:00.000Z');          // v2
+  m = model.markVerified(m, 'R25.2', 'M. Lee', '2026-12-02T09:00:00.000Z');                     // v3
+  m = approveChange(m, { description: 'two', portalFields: ['P1-F1'] }, 'J. Weber', '2026-12-03T09:00:00.000Z'); // v4
+  return { f: f, m: m };
+}
+
+test('US-27 AC-1 Compare: only the parts that differ, before and after', function () {
+  var v = versioned();
+  eq(v.m.version, 4);
+  eq(model.compareVersions(v.m, 4, 2, v.f.master, v.f.cfg), [
+    { label: 'Description', before: 'one', after: 'two' },
+    { label: 'Portal screens', before: 'Commitment summary › Field 1; Commitment summary › Field 2', after: 'Commitment summary › Field 1' }]);
+  eq(model.compareVersions(v.m, 2, 3, v.f.master, v.f.cfg), [], 'verified: same content');
+  eq(model.compareVersions(v.m, 1, 4, v.f.master, v.f.cfg).map(function (d) { return d.label; }), ['Description', 'Portal screens'],
+    'v1 was approved before history was kept: written down at the first change');
+  var old = dashFixture().maps.collections.mappings[0];
+  old.version = 3; delete old.history;
+  eq(model.versions(old, v.f.master, v.f.cfg).map(function (x) { return x.version; }), [3], 'the live version is always listed');
+});
+
+test('US-27 AC-2 History: each version with date, author and a one-line summary', function () {
+  var v = versioned();
+  eq(model.versions(v.m, v.f.master, v.f.cfg).map(function (x) { return [x.version, x.at, x.by, x.summary]; }), [
+    [4, '2026-12-03T10:00:00.000Z', 'J. Weber', 'Changed Description, Portal screens'],
+    [3, '2026-12-02T09:00:00.000Z', 'M. Lee', 'Marked verified for R25.2'],
+    [2, '2026-12-01T10:00:00.000Z', 'A. Rossi', 'Changed Description'],
+    [1, '', '', 'First version']]);
+  // stored small: whole content once, then only the changes
+  eq(Object.keys(v.m.history[0]).indexOf('content') !== -1, true);
+  eq(v.m.history.map(function (h) { return h.content ? 'content' : Object.keys(h.changes).sort().join('+') || 'none'; }),
+    ['content', 'description', 'none', 'description+portalFields']);
+});
+
+test('US-27 AC-3 Kept: approving and verifying only add versions, never remove one', function () {
+  var v = versioned();
+  var before = v.m.history.length;
+  var m = approveChange(v.m, { description: 'three' }, 'A. Rossi', '2026-12-04T09:00:00.000Z');
+  eq([m.history.length, m.history.slice(0, before)], [before + 1, v.m.history]);
+});
+
+test('US-26 AC-4 Activity names: the name at the time, not a pending rename; submissions stay after approval', function () {
+  var v = versioned();
+  var m = model.withPending(v.m, Object.assign(model.snapshot(v.m), { field: 'Renamed', workflow: 'review', submittedBy: 'A. Rossi', submittedAt: '2026-12-05T09:00:00.000Z' }));
+  var a = model.activity(doc({ mappings: [m] }), v.f.master, v.f.cfg, 20);
+  eq(a[0].text, 'sent Renamed for review');
+  ok(a.slice(1).every(function (e) { return e.text.indexOf('Renamed') === -1; }), JSON.stringify(a));
+  ok(a.some(function (e) { return e.text === 'sent Field MAP-1 for review' && e.at === '2026-12-03T09:00:00.000Z'; }), 'approved submission kept');
 });
 
 /** A ZIP whose entries are already deflated (method 8), as Excel writes them. */

@@ -123,7 +123,7 @@ def mapping(mid, name, workflow, **kw):
 
 
 MAPPINGS = [
-    mapping("MAP-009", "Unfunded commitment", "approved", createdBy="A. Rossi", submittedBy="A. Rossi", updatedBy="A. Rossi",
+    mapping("MAP-009", "Unfunded commitment", "approved", createdBy="A. Rossi", createdAt="2026-08-01T15:00:00.000Z", submittedBy="A. Rossi", updatedBy="J. Weber", updatedAt="2026-11-20T10:00:00.000Z",
             description="Committed amount not yet called from the investor.", cr="CR-2481", targetRelease="R25.1",
             app=[{"table": T_COMMIT["id"], "column": "C-AMOUNT", "usedAs": "Calc input"},
                  {"table": T_CALL["id"], "column": "C-CALLED", "usedAs": "Calc input"},
@@ -133,7 +133,8 @@ MAPPINGS = [
             ext=[{"table": T_EXT_FACT["id"], "column": "C-EUNF", "rule": "Direct copy", "job": "J-COMMIT"},
                  {"table": T_EXT_SNAP["id"], "column": "C-SUNF", "rule": "ROUND(UNFUNDED_AMT, 2)", "job": "J-SNAP"}],
             appFields=["APPA-INV-03-F03"], portalFields=["DWA-COM-01-F04", "DWA-INV-02-F02"], approvedBy="J. Weber",
-            approvedAt="2026-11-20T10:00:00.000Z", verifiedRelease="R25.2", version=4),
+            approvedAt="2026-11-20T10:00:00.000Z", verifiedRelease="R25.2", version=4,
+            history=[]),
     mapping("MAP-010", "Investor name", "approved", createdBy="A. Rossi", submittedBy="A. Rossi", updatedBy="A. Rossi",
             app=[{"table": T_INV["id"], "column": "C-INVNAME", "usedAs": "Value shown"}],
             dwh=[{"table": T_DWH_INV["id"], "column": "C-DINVNAME", "transform": "Renamed only", "rule": ""}],
@@ -164,6 +165,38 @@ MAPPINGS = [
     mapping("MAP-014", "Recallable distributions", "requested", requestedOnly=True,
             description="Needed on the portal for the 2027 investor report.", cr="CR-2530", targetRelease="R25.3"),
 ]
+
+
+def _map009_history():
+    """Versions of MAP-009 (US-27), each with its content: v2 against v4 differs in description, extraction and portal screens."""
+    m = MAPPINGS[0]
+    keys = ["field", "domain", "description", "owner", "tags", "cr", "targetRelease", "requestedOnly",
+            "app", "dwh", "ext", "notExtracted", "appFields", "portalFields"]
+    v4 = {k: json.loads(json.dumps(m[k])) for k in keys}
+    v2 = json.loads(json.dumps(v4))
+    v2["description"] = "Committed amount not yet called."
+    v2["ext"] = v2["ext"][:1]
+    v2["portalFields"] = v2["portalFields"][:1]
+    v1 = json.loads(json.dumps(v2))
+    v1["app"] = [r for r in v1["app"] if r.get("usedAs") != "Filter"]
+    v1["cr"] = ""
+    v1["targetRelease"] = ""
+
+    def changes(old, new):  # only what differs, as the hub stores it (FR-40)
+        return {k: new.get(k) for k in keys if json.dumps(old.get(k)) != json.dumps(new.get(k))}
+
+    m["history"] = [
+        {"version": 1, "approvedBy": "J. Weber", "approvedAt": "2026-08-03T09:00:00.000Z", "submittedBy": "A. Rossi",
+         "submittedAt": "2026-08-01T15:00:00.000Z", "content": v1},
+        {"version": 2, "approvedBy": "J. Weber", "approvedAt": "2026-09-10T09:00:00.000Z", "submittedBy": "A. Rossi",
+         "submittedAt": "2026-09-09T11:00:00.000Z", "changes": changes(v1, v2)},
+        {"version": 3, "verifiedFor": "R25.1", "verifiedBy": "J. Weber", "verifiedAt": "2026-09-20T09:00:00.000Z", "changes": {}},
+        {"version": 4, "approvedBy": "J. Weber", "approvedAt": "2026-11-20T10:00:00.000Z", "submittedBy": "A. Rossi",
+         "submittedAt": "2026-11-19T16:00:00.000Z", "changes": changes(v2, v4)},
+    ]
+
+
+_map009_history()
 
 CONFIG = {"schema": 1, "collections": {
     "settings": [{"id": "main", "rev": 1, "admins": [ME], "governance": ["Data Governance"], "changeManagers": ["M. Lee"],
