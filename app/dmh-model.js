@@ -1849,6 +1849,149 @@
     return { m: m, step: 3 };
   };
 
+  /* ------------------------------------------------------------------ */
+  /* Coverage dashboard (FR-33; US-26)                                    */
+  /* ------------------------------------------------------------------ */
+
+  /** What a mapping with status Gap is missing, in the words of the layers (US-26 AC-2). */
+  model.gapParts = function (m, master) {
+    var out = [];
+    if (!model.valueSources(m).some(filled)) { out.push('Application DB'); }
+    if (!filled((m.dwh || [])[0])) { out.push('DWH'); }
+    if (m.notExtracted) { out.push('Extraction (not extracted yet)'); }
+    else if (!(m.ext || []).some(filled)) { out.push('Extraction'); }
+    if (!((m.appFields || []).length + (m.portalFields || []).length)) { out.push('Screens'); }
+    if (usesRetired(master, m)) { out.push('points at a retired column'); }
+    return out;
+  };
+
+  /** The dashboard's four groups of mapping status (FR-33 stacked bar). */
+  model.DASH_GROUPS = [
+    { id: 'complete', label: 'Complete' }, { id: 'gap', label: 'Has gaps' },
+    { id: 'recheck', label: 'Needs re-check' }, { id: 'progress', label: 'Draft / review' }
+  ];
+  function dashGroup(status) {
+    return status === 'Complete' ? 'complete' : status === 'Gap' ? 'gap' : status === 'Needs re-check' ? 'recheck' : 'progress';
+  }
+
+  /**
+   * Recent activity (US-26 AC-4): the last `limit` changes, newest first, as
+   * { at, who, text, link }. Mappings added or approved by one person at the
+   * same moment (an import) are one line.
+   */
+  model.activity = function (mapDoc, master, configDoc, limit) {
+    var ev = [];
+    var batchTimes = {};
+    [mapDoc, master].forEach(function (d) {
+      model.list(d, 'imports').forEach(function (b) {
+        var n = (b.counts && b.counts.rows) || 0;
+        ev.push({ at: b.submittedAt, who: b.submittedBy, text: 'imported ' + n + ' row' + (n === 1 ? '' : 's') + ' (' + b.id + ')', link: null });
+        batchTimes[b.submittedBy + '|' + b.submittedAt] = true;
+        if (b.workflow === 'approved' && b.approvedAt) {
+          ev.push({ at: b.approvedAt, who: b.approvedBy, text: 'approved import ' + b.id, link: null, batch: true });
+          batchTimes[b.approvedBy + '|' + b.approvedAt] = true;
+        }
+      });
+    });
+    var groups = {};
+    function mapEvent(at, who, verb, m) {
+      if (!at) { return; }
+      var k = who + '|' + at + '|' + verb;
+      if (batchTimes[who + '|' + at]) { return; }   // already one line for the import
+      if (!groups[k]) { groups[k] = { at: at, who: who, verb: verb, maps: [] }; }
+      groups[k].maps.push(m);
+    }
+    model.list(mapDoc, 'mappings').forEach(function (m) {
+      mapEvent(m.createdAt, m.createdBy || '', 'added {x}', m);
+      var seen = {};
+      seen[m.createdAt] = true;
+      (m.history || []).forEach(function (h) {
+        if (h.approvedAt) { mapEvent(h.approvedAt, h.approvedBy || '', 'approved {x}', m); seen[h.approvedAt] = true; }
+        if (h.verifiedAt) { mapEvent(h.verifiedAt, h.verifiedBy || '', 'marked {x} verified' + (h.verifiedFor ? ' for ' + h.verifiedFor : ''), m); seen[h.verifiedAt] = true; }
+      });
+      var w = model.proposed(m);
+      if (w.workflow === 'review' && w.submittedAt && !seen[w.submittedAt]) {
+        mapEvent(w.submittedAt, w.submittedBy || '', 'sent {x} for review', m); seen[w.submittedAt] = true;
+      }
+      if (m.updatedAt && !seen[m.updatedAt]) { mapEvent(m.updatedAt, m.updatedBy || '', 'changed {x}', m); }
+    });
+    Object.keys(groups).forEach(function (k) {
+      var g = groups[k];
+      var one = g.maps.length === 1;
+      ev.push({ at: g.at, who: g.who, link: one ? g.maps[0].id : null,
+        text: g.verb.replace('{x}', one ? model.proposed(g.maps[0]).field || g.maps[0].field : g.maps.length + ' mappings') });
+    });
+    model.releases(configDoc).forEach(function (r) {
+      if (r.status !== 'Live' || !r.liveAt) { return; }
+      var n = model.list(mapDoc, 'mappings').filter(function (m) {
+        // only mappings that show Needs re-check (a Gap stays a Gap)
+        return model.status(m, master, configDoc) === 'Needs re-check' &&
+          model.recheck(m, master, configDoc).some(function (x) { return x.release.id === r.id; });
+      }).length;
+      ev.push({ at: r.liveAt, who: r.liveBy || '', link: null,
+        text: 'took ' + r.name + ' live' + (n ? ' · ' + n + ' mapping' + (n === 1 ? '' : 's') + ' still need' + (n === 1 ? 's' : '') + ' re-check' : '') });
+    });
+    return ev.filter(function (e) { return e.at; })
+      .sort(function (a, b) { return String(a.at) < String(b.at) ? 1 : String(a.at) > String(b.at) ? -1 : 0; })
+      .slice(0, limit || 10);
+  };
+
+  /**
+   * Everything the coverage dashboard shows (FR-33; US-26): key figures, the
+   * mappings of each domain by status group with their open gaps, the portal
+   * fields traced against the field inventory (Technical fields not counted)
+   * per portal screen, and recent activity. `now` is a Date, for "this month".
+   */
+  model.dashboard = function (mapDoc, master, configDoc, now) {
+    var maps = model.list(mapDoc, 'mappings');
+    var month = now.getFullYear() + '-' + (now.getMonth() < 9 ? '0' : '') + (now.getMonth() + 1);
+    var res = {
+      release: model.settings(configDoc).currentRelease,
+      mappings: maps.length,
+      newThisMonth: maps.filter(function (m) {
+        var d = m.createdAt ? new Date(m.createdAt) : null;
+        return d && !isNaN(d) && (d.getFullYear() + '-' + (d.getMonth() < 9 ? '0' : '') + (d.getMonth() + 1)) === month;
+      }).length,
+      counts: { complete: 0, gap: 0, recheck: 0, progress: 0 }
+    };
+    var byDomain = {};
+    model.list(configDoc, 'domains').forEach(function (d) {
+      byDomain[d.id] = { id: d.id, name: d.name, complete: 0, gap: 0, recheck: 0, progress: 0, total: 0, gaps: [] };
+    });
+    maps.forEach(function (m) {
+      var st = model.status(m, master, configDoc);
+      var g = dashGroup(st);
+      res.counts[g] += 1;
+      var key = byDomain[m.domain] ? m.domain : '';
+      if (!byDomain[key]) { byDomain[key] = { id: '', name: 'No domain', complete: 0, gap: 0, recheck: 0, progress: 0, total: 0, gaps: [] }; }
+      var d = byDomain[key];
+      d[g] += 1; d.total += 1;
+      if (st === 'Gap') { d.gaps.push({ id: m.id, field: m.field, missing: model.gapParts(m, master) }); }
+    });
+    res.domains = Object.keys(byDomain).map(function (k) { return byDomain[k]; }).filter(function (d) { return d.id || d.total; })
+      .map(function (d) {
+        d.pct = d.total ? Math.round(100 * d.complete / d.total) : 0;
+        d.gaps.sort(function (a, b) { return lower(a.field) < lower(b.field) ? -1 : 1; });
+        return d;
+      })
+      .sort(function (a, b) { return !a.id ? 1 : !b.id ? -1 : lower(a.name) < lower(b.name) ? -1 : 1; });
+    var index = model.browseIndex(mapDoc, master, configDoc);
+    var portal = { counted: 0, traced: 0, notMapped: 0 };
+    res.screens = [];
+    model.browseSources(configDoc).forEach(function (src) {
+      if (src.kind !== 'screens' || (model.apps(configDoc).filter(function (a) { return a.id === src.app; })[0] || {}).role !== 'portal') { return; }
+      model.browseItems(index, master, src).forEach(function (it) {
+        var c = it.counts;
+        portal.counted += c.counted; portal.traced += c.complete; portal.notMapped += c.notMapped;
+        res.screens.push({ id: it.id, source: src.id, name: it.name, path: it.path, traced: c.complete, counted: c.counted, notMapped: c.notMapped });
+      });
+    });
+    portal.pct = portal.counted ? Math.round(100 * portal.traced / portal.counted) : 0;
+    res.portal = portal;
+    res.activity = model.activity(mapDoc, master, configDoc, 10);
+    return res;
+  };
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = model;
   }

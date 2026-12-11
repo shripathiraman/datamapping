@@ -927,6 +927,74 @@ test('US-24 AC-4 An extraction row with no job (empty jobs register) gives no ti
   eq(model.whenShows(f.m, f.master, f.cfg, MON_0210).screens[0].showsAt, null);
 });
 
+/* ---------------- US-26 · coverage dashboard (FR-33) ---------------- */
+
+function dashFixture() {
+  var fields = [];
+  for (var i = 1; i <= 10; i++) { fields.push({ id: 'P1-F' + i, screen: 'P-1', label: 'Field ' + i, kind: i === 10 ? 'Technical' : 'Column', position: i }); }
+  fields.push({ id: 'P2-F1', screen: 'P-2', label: 'NAV', kind: 'Column', position: 1 });
+  var master = doc({ tables: [COMMITMENT, DWHT, EXT2],
+    screens: [{ id: 'P-1', app: 'DWA_PORTAL', name: 'Commitment summary' }, { id: 'P-2', app: 'DWA_PORTAL', name: 'NAV trend' }],
+    screenFields: fields });
+  var cfg = doc({ settings: [{ id: 'main', currentRelease: 'R25.2' }],
+    domains: [{ id: 'D-INV', name: 'Investor' }, { id: 'D-VAL', name: 'Valuation' }, { id: 'D-FUND', name: 'Fund' }] });
+  function rec(id, domain, portal, extra) {
+    return Object.assign({ id: id, field: 'Field ' + id, domain: domain, workflow: 'approved', version: 1,
+      app: [{ table: COMMITMENT.id, column: 'C-AMOUNT' }], dwh: [{ table: DWHT.id, column: 'C-DUNF' }],
+      ext: [{ table: EXT2.id, column: 'C-EOK', job: 'J2' }], portalFields: portal,
+      createdBy: 'A. Rossi', createdAt: '2026-11-02T09:00:00.000Z' }, extra || {});
+  }
+  var maps = doc({ mappings: [
+    rec('MAP-1', 'D-INV', ['P1-F1', 'P1-F2']),
+    rec('MAP-2', 'D-INV', ['P1-F3'], { workflow: 'draft' }),
+    rec('MAP-3', 'D-VAL', ['P1-F4'], { ext: [], notExtracted: true, createdAt: '2026-12-03T10:00:00.000Z' }),
+    rec('MAP-4', 'D-VAL', ['P2-F1'], { dwh: [], createdAt: '2026-12-04T10:00:00.000Z', createdBy: 'J. Weber' }),
+    rec('MAP-5', 'D-VAL', ['P1-F10'], { workflow: 'review', submittedBy: 'J. Weber', submittedAt: '2026-12-05T10:00:00.000Z' })
+  ] });
+  return { master: master, cfg: cfg, maps: maps };
+}
+var DEC_11 = new Date(2026, 11, 11, 12, 0);
+
+test('US-26 AC-1 Figures: portal fields traced against the inventory, not mapped, gaps, draft or review', function () {
+  var f = dashFixture();
+  var d = model.dashboard(f.maps, f.master, f.cfg, DEC_11);
+  // 10 counted portal fields (P1-F10 is Technical); traced: F1, F2 (MAP-1 Complete)
+  eq([d.portal.traced, d.portal.counted, d.portal.pct, d.portal.notMapped], [2, 10, 20, 5]);
+  eq([d.mappings, d.newThisMonth, d.release], [5, 2, 'R25.2']);
+  eq(d.counts, { complete: 1, gap: 2, recheck: 0, progress: 2 });
+  eq(d.screens.map(function (s) { return [s.name, s.traced, s.counted]; }), [['Commitment summary', 2, 9], ['NAV trend', 0, 1]]);
+});
+
+test('US-26 AC-2 Domain: stacked counts, and the open gaps with what is missing', function () {
+  var f = dashFixture();
+  var d = model.dashboard(f.maps, f.master, f.cfg, DEC_11);
+  eq(d.domains.map(function (x) { return [x.name, x.complete, x.gap, x.recheck, x.progress, x.pct]; }),
+    [['Fund', 0, 0, 0, 0, 0], ['Investor', 1, 0, 0, 1, 50], ['Valuation', 0, 2, 0, 1, 0]]);
+  var val = d.domains[2];
+  eq(val.gaps.map(function (g) { return [g.id, g.missing]; }), [['MAP-3', ['Extraction (not extracted yet)']], ['MAP-4', ['DWH']]]);
+});
+
+test('US-26 AC-3 Technical fields are not counted, even when a mapping uses them', function () {
+  var f = dashFixture();
+  var d = model.dashboard(f.maps, f.master, f.cfg, DEC_11);
+  eq(d.screens[0].counted, 9);
+  f.master.collections.screenFields[0].kind = 'Technical';   // P1-F1, traced, becomes technical
+  d = model.dashboard(f.maps, f.master, f.cfg, DEC_11);
+  eq([d.portal.traced, d.portal.counted], [1, 9]);
+});
+
+test('US-26 AC-4 Activity: the last 10 changes, newest first, with who; one line for many at once', function () {
+  var f = dashFixture();
+  var a = model.activity(f.maps, f.master, f.cfg, 10);
+  eq(a[0], { at: '2026-12-05T10:00:00.000Z', who: 'J. Weber', link: 'MAP-5', text: 'sent Field MAP-5 for review' });
+  eq(a.filter(function (e) { return e.text === 'added 3 mappings'; }).length, 1, 'MAP-1, 2, 5 added together');
+  var many = [];
+  for (var i = 0; i < 14; i++) { many.push({ id: 'M' + i, field: 'F' + i, createdBy: 'X', createdAt: '2026-12-0' + (i % 9 + 1) + 'T0' + (i % 10) + ':00:00.000Z' }); }
+  eq(model.activity(doc({ mappings: many }), f.master, f.cfg, 10).length, 10);
+  f.cfg.collections.releases = [{ id: 'REL-1', name: 'R25.2', status: 'Live', liveAt: '2026-12-06T18:00:00.000Z', liveBy: 'M. Lee', objects: [] }];
+  eq(model.activity(f.maps, f.master, f.cfg, 10)[0].text, 'took R25.2 live');
+});
+
 /** A ZIP whose entries are already deflated (method 8), as Excel writes them. */
 function deflatedZip(files) {
   var parts = [], central = [], off = 0;
