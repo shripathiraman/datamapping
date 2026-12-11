@@ -80,7 +80,42 @@
     return { keys: keys, unmatched: unmatched };
   }
 
+  /* ---- CR title from Jira (FR-36; US-22 AC-5) ---- */
+
+  var jiraResult = null;   // the last lookup of the open dialog: { key, status: found | notFound | unavailable }
+
+  /** Look the typed key up in Jira; fill title and link unless typed by hand. Never blocks saving. */
+  function lookup(dlg) {
+    var f = dlg.querySelector('form');
+    var note = dlg.querySelector('[data-test=jira-note]');
+    var key = String(f.key.value || '').trim().toUpperCase();
+    if (!key || !DMH.jira) { return; }
+    note.textContent = 'Looking up ' + key + ' in Jira…';
+    note.className = 'dmh-hint';
+    DMH.jira.lookupCr(key).then(function (res) {
+      if (String(f.key.value || '').trim().toUpperCase() !== key) { return; }   // the key changed meanwhile
+      if (res.found) {
+        if (!f.title.value.trim() || f.title.dataset.auto) { f.title.value = res.title; f.title.dataset.auto = '1'; }
+        if (res.link && (!f.link.value.trim() || f.link.dataset.auto)) { f.link.value = res.link; f.link.dataset.auto = '1'; }
+        note.textContent = 'Found in Jira: ' + res.title + (res.status ? ' · ' + res.status : '');
+        note.className = 'dmh-hint dmh-ok-text';
+        jiraResult = { key: key, status: 'found' };
+      } else {
+        note.textContent = res.note;
+        note.className = 'dmh-hint dmh-warn-text';
+        if (res.authUrl) {
+          var a = document.createElement('a');
+          a.href = res.authUrl; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = ' Allow access';
+          a.setAttribute('data-test', 'jira-allow');
+          note.appendChild(a);
+        }
+        jiraResult = { key: key, status: res.kind === 'notFound' || res.kind === 'noPermission' ? 'notFound' : 'unavailable' };
+      }
+    });
+  }
+
   function editCr(c, releaseId) {
+    jiraResult = null;
     var isNew = !c;
     c = c || { release: releaseId || '' };
     var planned = model.releases(config()).filter(function (r) { return r.status !== 'Live' || r.id === c.release; });
@@ -91,6 +126,8 @@
     ui.modal(isNew ? 'Add a CR' : 'Edit ' + c.key, '<form class="dmh-form" novalidate>' +
       ui.row('CR key *', 'key', '<input name="key" value="' + esc(c.key || '') + '" placeholder="CR-2481" autocomplete="off"' + (isNew ? '' : ' readonly') + '>',
         isNew ? 'As in Jira. The hub never writes to Jira.' : 'The key cannot change: mappings refer to it.') +
+      '<div class="dmh-jira-row"><button type="button" class="dmh-btn" data-act="jira-lookup" data-test="jira-lookup">Look up in Jira</button>' +
+        '<span class="dmh-hint" data-test="jira-note" aria-live="polite"></span></div>' +
       ui.row('Title', 'title', '<input name="title" value="' + esc(c.title || '') + '" autocomplete="off">') +
       ui.row('Release *', 'release', '<select name="release"' + (locked ? ' disabled' : '') + '><option value="">Choose release</option>' + planned.map(function (r) {
         return '<option value="' + esc(r.id) + '"' + (r.id === c.release ? ' selected' : '') + '>' + esc(r.name + ' · ' + day(r.goLive)) + '</option>';
@@ -101,6 +138,7 @@
       '</form>', [
       { label: isNew ? 'Add CR' : 'Save', act: 'ok', primary: true }, { label: 'Cancel', act: 'cancel' }
     ], function (act, dlg) {
+      if (act === 'jira-lookup') { lookup(dlg); return false; }
       if (act !== 'ok') { return true; }
       var f = dlg.querySelector('form');
       var n = model.clone(c);
@@ -109,6 +147,7 @@
       n.title = f.title.value.trim();
       n.release = locked ? c.release : f.release.value;
       n.link = f.link.value.trim();
+      if (jiraResult && jiraResult.key === n.key) { n.jira = { status: jiraResult.status, at: new Date().toISOString() }; }
       var objs = readObjects(f.objects.value);
       n.objects = objs.keys;
       var e = model.checkCr(config(), n, isNew);
@@ -117,6 +156,12 @@
       if (!ui.showErrors(f, e)) { return false; }
       return ui.save('config', [ui.put('crs', n, isNew ? null : c)], isNew ? n.key + ' added' : n.key + ' saved');
     });
+    var dlg = document.querySelector('dialog[open]');
+    var form = dlg && dlg.querySelector('form');
+    if (form) {
+      if (isNew) { form.key.addEventListener('change', function () { lookup(dlg); }); }
+      ['title', 'link'].forEach(function (n) { form[n].addEventListener('input', function () { delete form[n].dataset.auto; }); });
+    }
   }
 
   /* ---- Go live (US-22 AC-3, AC-4) ---- */
@@ -248,7 +293,8 @@
       main.innerHTML = '<div class="dmh-card dmh-maphead" data-test="cr-head"><div>' +
         '<div class="dmh-eyebrow"><a class="dmh-link" href="' + ui.href('releases') + '">Releases &amp; CRs</a> · ' + esc(r ? r.name + ' (' + (r.status === 'Live' ? 'Live' : 'Planned') + ')' : 'no release') + '</div>' +
         '<h1><span class="dmh-mono">' + esc(c.key) + '</span> ' + esc(c.title || '') + '</h1>' +
-        (c.link ? '<p><a class="dmh-link" href="' + esc(c.link) + '" target="_blank" rel="noopener noreferrer" data-test="jira-link">Open in Jira</a></p>' : '') + '</div>' +
+        (/^https?:\/\//i.test(c.link || '') ? '<p><a class="dmh-link" href="' + esc(c.link) + '" target="_blank" rel="noopener noreferrer" data-test="jira-link">Open in Jira</a></p>' : '') +
+        (c.jira && c.jira.status === 'notFound' ? '<p class="dmh-warn-text" data-test="jira-not-found">Not found in Jira when it was added (' + esc(ui.when(c.jira.at)) + '): saved as typed.</p>' : '') + '</div>' +
         '<div class="dmh-head-actions">' + (manage ? '<button type="button" class="dmh-btn" data-act="edit" data-write data-test="edit-cr">Edit</button>' +
           (r && r.status !== 'Live' ? '<button type="button" class="dmh-btn dmh-danger" data-act="delete" data-write data-test="delete-cr">Delete</button>' : '') : '') +
         (keys.length ? '<button type="button" class="dmh-btn" data-act="impact" data-test="cr-impact">Impact analysis for this CR</button>' : '') + '</div></div>' +

@@ -28,6 +28,7 @@ SOURCES = [
     "dmh-model.js",
     "dmh-import-model.js",
     "dmh-xlsx.js",
+    "dmh-jira.js",
     "dmh-store.js",
     "dmh-ui.js",
     "dmh-screen-tables.js",
