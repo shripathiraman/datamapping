@@ -1369,7 +1369,7 @@
   /** Browse status chips (FR-32): Not mapped and Technical among them. */
   model.BROWSE_CHIPS = [
     { id: 'all', label: 'All' }, { id: 'complete', label: 'Traced end to end' }, { id: 'gap', label: 'Has gaps' },
-    { id: 'progress', label: 'Draft or in review' }, { id: 'notMapped', label: 'Not mapped' }, { id: 'technical', label: 'Technical' }
+    { id: 'progress', label: 'In progress' }, { id: 'notMapped', label: 'Not mapped' }, { id: 'technical', label: 'Technical' }
   ];
 
   /** One browse row: the mappings that use it and the status they give it. */
@@ -5041,7 +5041,7 @@
   }
 
   var GROUP_BADGE = {
-    complete: ['Traced', 'dmh-badge-ok'], gap: ['Has gaps', 'dmh-badge-warn'], progress: ['Draft or in review', ''],
+    complete: ['Traced', 'dmh-badge-ok'], gap: ['Has gaps', 'dmh-badge-warn'], progress: ['In progress', ''],
     notMapped: ['Not mapped', 'dmh-badge-bad'], technical: ['Technical', 'dmh-badge-muted']
   };
 
@@ -5084,6 +5084,8 @@
     var head = src.kind === 'screens' ? '<th>#</th><th>Field</th><th>Kind</th>' : '<th>Column</th><th>Data type</th><th>Used as</th>';
     var body = shown.map(function (r) {
       var b = GROUP_BADGE[r.group];
+      // in progress: show the mapping's own status (Requested, Draft, In review), not one label for all
+      if (r.group === 'progress') { b = [model.statusChip(r.mappings[0].status), '']; }
       var first = src.kind === 'screens'
         ? '<td>' + esc(r.position == null ? '' : r.position) + '</td><td>' + esc(r.name) + '</td><td>' + esc(r.kind || '') + '</td>'
         : '<td class="dmh-mono">' + esc(r.name) + (r.key ? ' <span class="dmh-muted">key</span>' : '') + '</td><td class="dmh-mono">' + esc(r.type || '') + '</td><td>' + esc(r.usedAs || '') + '</td>';
