@@ -824,6 +824,41 @@ test('US-21 / FR-35 An analysis saved for a CR adds its objects to the CR and to
   eq(model.goLivePreview(rel, f.cfg, f.maps, WM).flagged.length, 1, 'release link counts too');
 });
 
+/* ---------------- US-06 · export to Excel (FR-10, FR-32) ---------------- */
+
+test('US-06 AC-1 Search export: a header and one row per result, one column per layer', function () {
+  var cfg = doc({ domains: [{ id: 'D-INV', name: 'Investor' }] });
+  var rec = model.toRecord(full(), WM); rec.id = 'MAP-030'; rec.workflow = 'approved'; rec.verifiedRelease = 'R25.2';
+  var idx = model.searchIndex(doc({ mappings: [rec] }), WM, cfg);
+  var rows = model.searchExport(idx);
+  eq(rows[0], ['Mapping ID', 'Business field', 'Status', 'Domain', 'Last verified release', 'CR',
+    'Source application screens', 'Application DB', 'DWH DB', 'Extraction', 'Portal screens']);
+  eq(rows.length, 2);
+  eq(rows[1].slice(0, 5), ['MAP-030', 'Net unfunded', 'Complete', 'Investor', 'R25.2']);
+  ok(/APP_A\.COMMITMENT\.AMOUNT \(Value shown\)/.test(rows[1][7]), rows[1][7]);
+  ok(/Commitment summary › Unfunded amount/.test(rows[1][10]), rows[1][10]);
+});
+
+test('US-06 AC-2 Browse export: only the rows given (the chip), with their status words', function () {
+  var maps = doc({ mappings: [] });
+  var idx = model.browseIndex(maps, MASTER, null);
+  var src = { kind: 'screens', app: 'DWA_PORTAL' };
+  var rows = model.browseRows(idx, MASTER, src, 'DWA-COM-01');
+  var notMapped = rows.filter(function (r) { return r.group === 'notMapped'; });
+  var out = model.browseExport(notMapped, src);
+  eq(out[0], ['#', 'Field', 'Kind', 'Status', 'Mappings']);
+  eq(out.slice(1).map(function (r) { return r[3]; }), ['Not mapped', 'Not mapped']);
+  eq(out.length, 3, 'the technical field is not in the Not mapped chip');
+});
+
+testAsync('US-06 AC-3 The .xlsx export reads back with é, ü, € and leading zeros intact, one sheet only', function () {
+  var rows = [['ID', 'Name'], ['007', 'Montant appelé € — Grüße'], ['MAP-1', '<b>&"\'']];
+  return X.read(X.table('Search results', rows), zlib.inflateRawSync).then(function (sheets) {
+    eq(sheets.map(function (s) { return s.name; }), ['Search results']);
+    eq(sheets[0].cells, rows);
+  });
+});
+
 /** A ZIP whose entries are already deflated (method 8), as Excel writes them. */
 function deflatedZip(files) {
   var parts = [], central = [], off = 0;

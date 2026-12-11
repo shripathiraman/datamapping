@@ -7,7 +7,8 @@
  * m not mapped". The chosen screen or table lists every field or column with
  * its kind or "Used as", its status and the mappings that use it, or a Map it
  * button that opens the wizard with that field already filled. Status chips
- * filter the list; Technical fields are listed but not counted.
+ * filter the list; Technical fields are listed but not counted. Export to
+ * Excel downloads the rows of the chosen chip (US-06).
  *
  * "All fields" and "all mapped fields" are different lists (1 Dec 2026): this
  * screen starts from the registers, so a field nobody mapped still shows.
@@ -107,7 +108,8 @@
       (item.path.length ? '<p class="dmh-muted">' + esc(item.path.join(' › ')) + '</p>' : '') +
       '<p data-test="browse-summary"><b data-test="traced-pct">' + c.tracedPct + '%</b> of ' + noun + 's traced end to end · ' + countsText(c, noun) +
       (c.technical ? ' · ' + c.technical + ' technical, not counted' : '') + '</p></div>' +
-      '<div class="dmh-head-actions"><a class="dmh-btn" href="' + ui.href(src.kind === 'screens' ? 'screens' : 'tables', item.id) + '" data-test="open-register">Open in ' +
+      '<div class="dmh-head-actions"><button type="button" class="dmh-btn" data-act="export" data-test="export">Export to Excel</button>' +
+      '<a class="dmh-btn" href="' + ui.href(src.kind === 'screens' ? 'screens' : 'tables', item.id) + '" data-test="open-register">Open in ' +
       (src.kind === 'screens' ? 'Screen registry' : 'Tables') + '</a></div></div>' +
       '<div class="dmh-tabs" data-test="browse-chips">' + chips + '</div>' +
       '<div class="dmh-scroll"><table class="dmh-table" data-test="browse-rows"><thead><tr>' + head + '<th>Status</th><th>Mapping</th></tr></thead><tbody>' +
@@ -143,6 +145,13 @@
       main.onclick = function (e) {
         var ch = e.target.closest('[data-chip]');
         if (ch) { s.chip = ch.getAttribute('data-chip'); DMH.app.render(); return; }
+        if (e.target.closest('[data-act=export]') && item) {
+          // US-06 AC-2: the rows of the chosen chip only
+          var shown = rows.filter(function (x) { return s.chip === 'all' || x.group === s.chip; });
+          var fname = String(item.id).replace(/[^A-Za-z0-9._-]+/g, '_');
+          ui.exportXlsx('dmh-browse-' + fname + '-' + ui.today() + '.xlsx', (src.kind === 'screens' ? 'Fields' : 'Columns'), model.browseExport(shown, src));
+          return;
+        }
         var b = e.target.closest('[data-act=map-it]');
         if (b && !b.disabled && item) {
           state.prefill = model.prefillMapping(master(), src, item.id, b.getAttribute('data-row'));

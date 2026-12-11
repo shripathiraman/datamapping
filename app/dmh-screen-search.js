@@ -107,14 +107,15 @@
       }).join('');
     var shown = r.rows.slice(0, o.limit || PAGE);
     var list = r.rows.length
-      ? '<p class="dmh-muted" data-test="result-count">' + r.rows.length + ' mapping' + (r.rows.length === 1 ? '' : 's') + '</p><ul class="dmh-results" data-test="results">' +
+      ? '<div class="dmh-list-head"><p class="dmh-muted" data-test="result-count">' + r.rows.length + ' mapping' + (r.rows.length === 1 ? '' : 's') + '</p>' +
+        '<button type="button" class="dmh-btn" data-act="export" data-test="export">Export to Excel</button></div><ul class="dmh-results" data-test="results">' +
         shown.map(rowHtml).join('') + '</ul>' +
         (r.rows.length > shown.length ? '<p class="dmh-muted" data-test="more-results">Showing the first ' + shown.length + '. Type more to narrow the list, or ' +
           '<button type="button" class="dmh-link" data-act="show-more">show ' + Math.min(PAGE, r.rows.length - shown.length) + ' more</button>.</p>' : '')
       : '<div class="dmh-placeholder" data-test="no-results"><h2>' + (o.q ? 'No mapping matches ' + esc(o.q) : 'No mapping matches these filters') + '</h2>' +
         '<p>Record it, or bring many in at once.</p><div class="dmh-inline">' +
         '<a class="dmh-btn dmh-primary" href="' + ui.href('edit', 'new') + '" data-test="add-one" data-write>Add one mapping</a>' +
-        '<button type="button" class="dmh-btn" disabled title="Coming in a later increment" data-test="import">Import from Excel</button></div></div>';
+        '<a class="dmh-btn" href="' + ui.href('import') + '" data-test="import" data-write>Import from Excel</a></div></div>';
     box.innerHTML = '<div class="dmh-schips" data-test="status-chips">' + chipsHtml + '</div>' + list;
     ui.applyReadOnly(box);
   }
@@ -146,6 +147,11 @@
       main.onclick = function (e) {
         var s = e.target.closest('[data-status]');
         if (s && s.classList.contains('dmh-schip')) { o.status = s.getAttribute('data-status'); o.limit = PAGE; results(box); return; }
+        if (e.target.closest('[data-act=export]')) {
+          // US-06 AC-1: every result of the current filters, not only the rows shown
+          ui.exportXlsx('dmh-search-' + ui.today() + '.xlsx', 'Search results', model.searchExport(model.search(index(), opts()).rows));
+          return;
+        }
         if (e.target.closest('[data-act=show-more]')) { o.limit = (o.limit || PAGE) + PAGE; results(box); return; }
         var t = e.target.closest('[data-act=toggle]');
         if (t) {

@@ -1577,6 +1577,54 @@
 
   /* Node export for the automated tests. */
   /* ------------------------------------------------------------------ */
+  /* Export to Excel (FR-10, FR-32; US-06)                                */
+  /* ------------------------------------------------------------------ */
+
+  function colText(i) {
+    var extra = i.usedAs === 'Join key' && i.joinsTo ? '= ' + i.joinsTo.name
+      : i.usedAs === 'Filter' ? i.condition : i.usedAs || i.transform || '';
+    var rule = i.rule && i.rule !== i.transform ? i.rule : '';
+    return i.name + (extra || rule ? ' (' + [extra, rule].filter(Boolean).join(': ') + ')' : '');
+  }
+  function fieldText(i) { return (i.appName ? i.appName + ': ' : '') + i.name; }
+
+  /** Search results as rows for Excel (US-06 AC-1): a header, then one row per mapping with one column per layer. */
+  model.searchExport = function (entries) {
+    var head = ['Mapping ID', 'Business field', 'Status', 'Domain', 'Last verified release', 'CR',
+      'Source application screens', 'Application DB', 'DWH DB', 'Extraction', 'Portal screens'];
+    return [head].concat(entries.map(function (e) {
+      var l = e.lineage;
+      return [e.m.id, e.m.field, e.status === 'Gap' ? 'Has gaps' : e.status, e.domainName, e.m.verifiedRelease || '', e.m.cr || '',
+        l.sourceScreens.map(fieldText).join('; '), l.app.map(colText).join('; '), l.dwh.map(colText).join('; '),
+        e.m.notExtracted ? 'Not extracted yet' : l.ext.map(colText).join('; '), l.portalScreens.map(fieldText).join('; ')];
+    }));
+  };
+
+  /** The words of a browse row's status, as the screen shows them. */
+  model.browseStatus = function (r) {
+    var top = r.mappings[0] ? r.mappings[0].status : '';
+    if (r.group === 'technical') { return 'Technical'; }
+    if (r.group === 'notMapped') { return 'Not mapped'; }
+    if (top === 'Needs re-check') { return 'Needs re-check'; }
+    if (r.group === 'complete') { return 'Traced'; }
+    if (r.group === 'gap') { return 'Has gaps'; }
+    return top === 'Returned' ? 'Returned' : model.statusChip(top);
+  };
+
+  /** Browse rows (already filtered by the chip) as rows for Excel (US-06 AC-2). */
+  model.browseExport = function (rows, source) {
+    var maps = function (r) { return r.mappings.map(function (m) { return m.id + ' ' + m.field; }).join('; '); };
+    if (source.kind === 'screens') {
+      return [['#', 'Field', 'Kind', 'Status', 'Mappings']].concat(rows.map(function (r) {
+        return [r.position == null ? '' : String(r.position), r.name, r.kind || '', model.browseStatus(r), maps(r)];
+      }));
+    }
+    return [['Column', 'Data type', 'Key', 'Used as', 'Status', 'Mappings']].concat(rows.map(function (r) {
+      return [r.name, r.type || '', r.key ? 'Y' : '', r.usedAs || '', model.browseStatus(r), maps(r)];
+    }));
+  };
+
+  /* ------------------------------------------------------------------ */
   /* Browse every field and find what is not mapped (FR-32; US-25)        */
   /* ------------------------------------------------------------------ */
 

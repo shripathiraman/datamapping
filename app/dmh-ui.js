@@ -274,6 +274,30 @@
     return { coll: coll, id: record.id, op: 'delete', baseRev: record.rev || 0 };
   };
 
+  /** Download bytes or text as a file (exports, templates). */
+  ui.download = function (name, data, mime) {
+    var blob = new Blob([data], { type: mime || 'application/octet-stream' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 0);
+  };
+
+  /** Export rows (header first) as an .xlsx file (US-06). */
+  ui.exportXlsx = function (name, sheet, rows) {
+    ui.download(name, DMH.xlsx.table(sheet, rows), DMH.xlsx.MIME);
+    ui.toast('Exported ' + (rows.length - 1) + ' row' + (rows.length === 2 ? '' : 's') + ' to ' + name);
+  };
+
+  /** Today as yyyy-mm-dd, for file names. */
+  ui.today = function () {
+    var d = new Date();
+    function two(n) { return n < 10 ? '0' + n : '' + n; }
+    return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate());
+  };
+
   /* ------------------------------------------------------------------ */
   /* Frame: top bar, read-only note, routing                             */
   /* ------------------------------------------------------------------ */
